@@ -217,7 +217,7 @@ struct UpdateSheetView: View {
                         .foregroundStyle(Theme.accent)
                     Text(updater.hasConfiguredFeed
                          ? "Bấm “Kiểm tra lại” để tìm bản cập nhật mới từ máy chủ."
-                         : "Điền GitHub Repo (ví dụ: ntvmedia35/tndp-x-fcxpvn-x-multiplysound) hoặc đường dẫn version.json ở bên dưới để kích hoạt cập nhật tự động 1 chạm.")
+                         : "Điền GitHub Repo (ví dụ: rommabu/tndp-multiplysound-optimized) hoặc đường dẫn version.json ở bên dưới để kích hoạt cập nhật tự động 1 chạm.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -307,7 +307,7 @@ struct UpdateFeedConfigFields: View {
 
             HStack {
                 Text("GitHub Repo:").font(.caption).frame(width: 120, alignment: .leading)
-                AppKitKeyField(placeholder: "owner/repo (ví dụ: ntvmedia35/tndp-x-fcxpvn-x-multiplysound)", text: $updater.githubRepo)
+                AppKitKeyField(placeholder: "owner/repo (ví dụ: rommabu/tndp-multiplysound-optimized)", text: $updater.githubRepo)
                     .frame(height: 24)
             }
 

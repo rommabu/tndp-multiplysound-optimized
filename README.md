@@ -8,25 +8,18 @@ Bộ phần mềm Studio **miễn phí 100% & mã nguồn mở (MIT)** hỗ tr�
 
 ---
 
-## 📥 Link Tải Chính Thức (macOS · Windows · Kho 4.000+ SFX Multiply Sound)
+## 📥 Tải về
 
-### 1. Kho Hơn 4.000+ File SFX & Nhạc Điện Ảnh Đủ 12 Tone (Multiply Sound — Dropbox)
-- 📦 **Tải trọn bộ Kho hơn 4.000+ SFX các Tone (Dropbox):**
-  https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0
-  *(Gồm đầy đủ Melodic Risers, Melodic Hits, Tonal Transitions, Story Loops, Pads & Drones, Chord Progressions, Rhythms, Drums, CHPTRS Ambient, Booms, Whooshes & Foley được thu âm riêng từng file cho đủ 12 tone `C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B` — Major & Minor. Tải về → mở app bấm **Chọn file nén & giải nén…** là dùng ngay!)*
+> Bản tối ưu của [ntvmedia35/tndp-x-fcxpvn-x-multiplysound](https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound) (MIT): cập nhật OTA an toàn hơn (bắt buộc SHA-256, chỉ tải từ GitHub Releases của repo này), khoá các lệnh IPC và bật sandbox, mã hoá API key trên Windows, quét thư viện không làm đơ cửa sổ.
 
-### 2. Bản dành cho macOS (macOS 14+ · Apple Silicon M1/M2/M3/M4 & Intel)
-- 🍎 **Tải trực tiếp gói ứng dụng `.zip`:**
-  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip
+### 1. Kho SFX 12 Tone của Multiply Sound
+Kho âm thanh **không** đi kèm repo và không thuộc giấy phép MIT. Hãy mua bản quyền chính thức tại https://multiplysound.com/ rồi mở app bấm **Chọn file nén & giải nén…**.
 
-### 3. Bản dành cho Windows 10 / Windows 11 (64-bit)
-- 🪟 **Bản Cài Đặt chuẩn (`Setup .exe` — tạo biểu tượng Desktop & hỗ trợ tự cập nhật ngầm OTA):**
-  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-1.2.0.exe
-- ⚡ **Bản Chạy Ngay không cần cài đặt (`Portable .exe`):**
-  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-1.2.0.exe
+### 2. Windows 10 / 11 (64-bit)
+Tải `Setup .exe` hoặc `Portable .exe` tại trang phát hành: https://github.com/rommabu/tndp-multiplysound-optimized/releases/latest
 
-- 🔗 **Trang tổng hợp các bản phát hành (GitHub Releases):**
-  https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/latest
+### 3. macOS (macOS 14+)
+Hiện chưa có bản dựng sẵn cho macOS trong repo này. Hãy tự biên dịch theo hướng dẫn bên dưới.
 
 ---
 

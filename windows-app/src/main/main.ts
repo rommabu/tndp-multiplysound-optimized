@@ -25,7 +25,7 @@ import { buildFCPXML } from '../core/fcpxml';
 import { ReleaseManifest, RemoteConfig, VideoAnalysis } from '../core/models';
 
 const DROPBOX_LIBRARY_URL =
-  'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0';
+  'https://multiplysound.com/';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -502,7 +502,7 @@ ipcMain.handle('get-boot-data', () => {
   const updateCfg = readBundledJson('update_config.json', {
     version: app.getVersion() || '1.2.0',
     build: 12,
-    github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    github_repo: 'rommabu/tndp-multiplysound-optimized',
   });
   const remoteConfig = loadRemoteConfig();
   const mask = (s?: string) => {
@@ -513,7 +513,7 @@ ipcMain.handle('get-boot-data', () => {
   return {
     version: updateCfg.version || app.getVersion() || '1.2.0',
     build: updateCfg.build || 12,
-    githubRepo: updateCfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    githubRepo: updateCfg.github_repo || 'rommabu/tndp-multiplysound-optimized',
     dropboxLibraryUrl: DROPBOX_LIBRARY_URL,
     settings,
     remoteConfig,
@@ -827,8 +827,8 @@ ipcMain.on('start-native-drag', (event, filePath: string) => {
 // MARK: - Solution 1 & 3: OTA Auto-Updater & Hot Remote Config
 
 ipcMain.handle('sync-remote-config', async () => {
-  const cfg = readBundledJson('update_config.json', { github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound' });
-  const repo = cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+  const cfg = readBundledJson('update_config.json', { github_repo: 'rommabu/tndp-multiplysound-optimized' });
+  const repo = cfg.github_repo || 'rommabu/tndp-multiplysound-optimized';
   const url = `https://raw.githubusercontent.com/${repo}/main/remote_config.json`;
   const resp = await net.fetch(url, { cache: 'no-store' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -848,8 +848,8 @@ function isPortableBuild(): boolean {
 }
 
 function getUpdateRepo(): string {
-  const cfg = readBundledJson('update_config.json', { github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound' });
-  return cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+  const cfg = readBundledJson('update_config.json', { github_repo: 'rommabu/tndp-multiplysound-optimized' });
+  return cfg.github_repo || 'rommabu/tndp-multiplysound-optimized';
 }
 
 /** Only accept assets served from this repo's GitHub Releases. */
@@ -869,11 +869,11 @@ function isTrustedReleaseUrl(url: string, repo: string): boolean {
 ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest }> => {
   const cfg = readBundledJson('update_config.json', {
     version: app.getVersion() || '1.2.0',
-    github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+    github_repo: 'rommabu/tndp-multiplysound-optimized',
   });
   // package.json version is baked into the build; update_config.json may be stale.
   const currentVersion = app.getVersion() || cfg.version || '1.2.0';
-  const repo = cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+  const repo = cfg.github_repo || 'rommabu/tndp-multiplysound-optimized';
   const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
     headers: {
       Accept: 'application/vnd.github+json',

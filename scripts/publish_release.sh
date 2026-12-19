@@ -3,7 +3,7 @@
 # Usage:
 #   ./scripts/publish_release.sh <version> "<release_notes>" [github_owner/repo] [--upload]
 # Example:
-#   ./scripts/publish_release.sh 1.3.0 "Thêm tính năng mới và tối ưu tốc độ" ntvmedia35/tndp-x-fcxpvn-x-multiplysound --upload
+#   ./scripts/publish_release.sh 1.3.0 "Thêm tính năng mới và tối ưu tốc độ" rommabu/tndp-multiplysound-optimized --upload
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -15,7 +15,7 @@ DO_UPLOAD="${4:-}"
 
 if [ -z "$NEW_VER" ]; then
   echo "Cách dùng: ./scripts/publish_release.sh <phiên_bản> \"<ghi_chú_cập_nhật>\" [owner/repo] [--upload]"
-  echo "Ví dụ:     ./scripts/publish_release.sh 1.3.0 \"Thêm preset và tối ưu Video AI\" ntvmedia35/tndp-x-fcxpvn-x-multiplysound --upload"
+  echo "Ví dụ:     ./scripts/publish_release.sh 1.3.0 \"Thêm preset và tối ưu Video AI\" rommabu/tndp-multiplysound-optimized --upload"
   exit 1
 fi
 
@@ -26,7 +26,7 @@ import json, sys, os
 ver = sys.argv[1]
 repo = sys.argv[2]
 path = "update_config.json"
-cfg = {"version": "1.0.0", "build": 1, "github_repo": "ntvmedia35/tndp-x-fcxpvn-x-multiplysound", "manifest_url": "", "remote_config_url": ""}
+cfg = {"version": "1.0.0", "build": 1, "github_repo": "rommabu/tndp-multiplysound-optimized", "manifest_url": "", "remote_config_url": ""}
 if os.path.exists(path):
     with open(path) as f:
         cfg.update(json.load(f))

@@ -5,7 +5,7 @@ import AppKit
 struct SetupView: View {
     @EnvironmentObject var store: LibraryStore
 
-    static let libraryDropboxURL = "https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0"
+    static let libraryDropboxURL = "https://multiplysound.com/"
 
     var body: some View {
         ScrollView {
@@ -21,19 +21,19 @@ struct SetupView: View {
                     }
                 }
 
-                stepCard("1", "Tải kho hơn 4.000+ SFX các Tone của Multiply Sound", "Tải trọn bộ kho hơn 4.000+ file SFX & nhạc điện ảnh thu âm đủ 12 tone (C → B, Major & Minor) từ kho Dropbox chính thức.") {
+                stepCard("1", "Mua kho SFX 12 Tone của Multiply Sound", "Tải trọn bộ kho hơn 4.000+ file SFX & nhạc điện ảnh thu âm đủ 12 tone (C → B, Major & Minor) – mua bản quyền chính thức tại multiplysound.com.") {
                     HStack(spacing: 10) {
                         Button {
                             if let u = URL(string: Self.libraryDropboxURL) { NSWorkspace.shared.open(u) }
                         } label: {
-                            Label("Tải thư viện âm thanh (Dropbox)", systemImage: "arrow.down.circle.fill")
+                            Label("Mua thư viện tại Multiply Sound", systemImage: "arrow.down.circle.fill")
                         }
                         .buttonStyle(.borderedProminent)
 
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(Self.libraryDropboxURL, forType: .string)
-                            store.showToast("Đã copy link tải thư viện Dropbox")
+                            store.showToast("Đã copy link cửa hàng Multiply Sound")
                         } label: {
                             Label("Copy link", systemImage: "doc.on.doc")
                         }

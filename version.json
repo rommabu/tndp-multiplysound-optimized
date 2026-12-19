@@ -3,8 +3,8 @@
   "build": 12,
   "published_at": "2026-12-09",
   "notes": "TNDP x FCXPVN x Multiplysound v1.2.0 — Kho 4.000+ SFX 12 Tone Multiply Sound cho macOS & Windows 10/11",
-  "zip_url": "https://github.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip",
+  "zip_url": "https://github.com/rommabu/tndp-multiplysound-optimized/releases/download/v1.2.0/TNDP-x-FCXPVN-x-Multiplysound-MacOS-1.2.0.zip",
   "sha256": "b5c11850445fe3da2c7d9ddc53f5530b305b998978c5657aad8c079c1312424e",
   "size_bytes": 3552526,
-  "remote_config_url": "https://raw.githubusercontent.com/ntvmedia35/tndp-x-fcxpvn-x-multiplysound/main/remote_config.json"
+  "remote_config_url": "https://raw.githubusercontent.com/rommabu/tndp-multiplysound-optimized/main/remote_config.json"
 }

@@ -346,9 +346,9 @@ const App: React.FC = () => {
       setBoot({
         version: '1.2.0',
         build: 12,
-        githubRepo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
+        githubRepo: 'rommabu/tndp-multiplysound-optimized',
         dropboxLibraryUrl:
-          'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0',
+          'https://multiplysound.com/',
         settings: {},
         remoteConfig: { config_version: 1 },
         keys: {
@@ -1745,20 +1745,20 @@ const App: React.FC = () => {
                       onClick={() =>
                         window.fcxpAPI.openExternal(
                           boot?.dropboxLibraryUrl ||
-                            'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0'
+                            'https://multiplysound.com/'
                         )
                       }
                     >
-                      ⬇️ Tải thư viện (Dropbox)
+                      🛒 Mua thư viện (Multiply Sound)
                     </button>
                     <button
                       className="btn"
                       onClick={() => {
                         window.fcxpAPI.writeClipboard(
                           boot?.dropboxLibraryUrl ||
-                            'https://www.dropbox.com/scl/fo/x7ndrzqnxi4uiz7d2x65d/ANbvfmSrHQKRP1kUSYkmgvk?rlkey=xsv5a65b0ffw4zum3pgpl8to2&st=tgqk1ucd&dl=0'
+                            'https://multiplysound.com/'
                         );
-                        showToast('Đã copy link tải thư viện Dropbox!');
+                        showToast('Đã copy link cửa hàng Multiply Sound!');
                       }}
                     >
                       Copy link
@@ -3263,7 +3263,7 @@ const App: React.FC = () => {
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 13.5 }}>Phiên bản hiện tại: v{boot?.version || '1.2.0'}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound'}
+                    Nguồn phát hành chính thức: github.com/{boot?.githubRepo || 'rommabu/tndp-multiplysound-optimized'}
                   </div>
                 </div>
                 <button
