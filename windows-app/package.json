@@ -37,7 +37,8 @@
     },
     "asar": true,
     "asarUnpack": [
-      "node_modules/ffmpeg-static/**"
+      "node_modules/ffmpeg-static/**",
+      "dist/scanWorker.js"
     ],
     "files": [
       "dist/**/*",

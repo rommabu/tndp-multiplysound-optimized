@@ -7,6 +7,7 @@ import {
   nativeImage,
   net,
   protocol,
+  safeStorage,
   shell,
 } from 'electron';
 import * as crypto from 'crypto';
@@ -14,6 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawn } from 'child_process';
+import { Worker } from 'worker_threads';
 import { pathToFileURL } from 'url';
 import AdmZip from 'adm-zip';
 import { scanLibrary, scanPersonalFolder } from '../core/scanner';
@@ -123,12 +125,58 @@ function saveSettings(patch: Record<string, unknown>): Record<string, unknown> {
   return cur;
 }
 
-function loadSecrets(): Record<string, string> {
+const ENC_PREFIX = 'enc:v1:';
+
+function canEncrypt(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
+function decodeSecret(stored: string): string {
+  if (!stored.startsWith(ENC_PREFIX)) return stored; // legacy plaintext (migrated on next write)
+  try {
+    return safeStorage.decryptString(Buffer.from(stored.slice(ENC_PREFIX.length), 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function encodeSecret(plain: string): string {
+  if (!canEncrypt()) return plain;
+  return ENC_PREFIX + safeStorage.encryptString(plain).toString('base64');
+}
+
+function readSecretsFile(): Record<string, string> {
   try {
     const p = getSecretsPath();
     if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf8'));
   } catch {}
   return {};
+}
+
+function writeSecretsFile(stored: Record<string, string>): void {
+  if (isSnapshot || isSelfTest) return;
+  fs.writeFileSync(getSecretsPath(), JSON.stringify(stored, null, 2), { mode: 0o600 });
+}
+
+function loadSecrets(): Record<string, string> {
+  const stored = readSecretsFile();
+  const out: Record<string, string> = {};
+  let needsMigration = false;
+  for (const [k, v] of Object.entries(stored)) {
+    if (typeof v !== 'string') continue;
+    out[k] = decodeSecret(v);
+    if (!v.startsWith(ENC_PREFIX) && v && canEncrypt()) needsMigration = true;
+  }
+  if (needsMigration) {
+    const migrated: Record<string, string> = {};
+    for (const [k, v] of Object.entries(out)) if (v) migrated[k] = encodeSecret(v);
+    writeSecretsFile(migrated);
+  }
+  return out;
 }
 
 function saveSecret(provider: string, rawValue: string): string {
@@ -138,9 +186,9 @@ function saveSecret(provider: string, rawValue: string): string {
   if (provider === 'openai') clean = normalizeOpenAIKey(clean);
   if (!clean) delete secrets[provider];
   else secrets[provider] = clean;
-  if (!isSnapshot && !isSelfTest) {
-    fs.writeFileSync(getSecretsPath(), JSON.stringify(secrets, null, 2), { mode: 0o600 });
-  }
+  const stored: Record<string, string> = {};
+  for (const [k, v] of Object.entries(secrets)) if (v) stored[k] = encodeSecret(v);
+  writeSecretsFile(stored);
   return clean;
 }
 
@@ -374,7 +422,7 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -490,19 +538,48 @@ ipcMain.handle('set-secret', (_e, provider: string, value: string) => {
 ipcMain.handle('read-clipboard', () => clipboard.readText());
 ipcMain.handle('write-clipboard', (_e, text: string) => clipboard.writeText(text));
 
-ipcMain.handle('scan-libraries', (_e, rootPath: string, personalRoots: string[]) => {
-  const rc = loadRemoteConfig();
+function scanInProcess(rootPath: string, personalRoots: string[], rules: RemoteConfig['extra_sfx_rules']) {
   const mainOk = !!rootPath && fs.existsSync(rootPath);
   const scanned = mainOk ? scanLibrary(rootPath) : [];
   for (const p of personalRoots || []) {
     if (p && fs.existsSync(p)) {
-      scanned.push(...scanPersonalFolder(p, rc.extra_sfx_rules));
+      scanned.push(...scanPersonalFolder(p, rules));
     }
   }
   return { mainExists: mainOk, items: scanned };
+}
+
+ipcMain.handle('scan-libraries', async (_e, rootPath: string, personalRoots: string[]) => {
+  const rc = loadRemoteConfig();
+  // Worker scripts must live outside app.asar (see asarUnpack in package.json).
+  const workerFile = path.join(__dirname, 'scanWorker.js').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+  if (!fs.existsSync(workerFile)) return scanInProcess(rootPath, personalRoots, rc.extra_sfx_rules);
+  try {
+    return await new Promise<ReturnType<typeof scanInProcess>>((resolve, reject) => {
+      const w = new Worker(workerFile, {
+        workerData: { rootPath, personalRoots: personalRoots || [], rules: rc.extra_sfx_rules },
+      });
+      w.once('message', (msg: { ok: boolean; result?: ReturnType<typeof scanInProcess>; error?: string }) => {
+        if (msg.ok && msg.result) resolve(msg.result);
+        else reject(new Error(msg.error || 'scan failed'));
+        void w.terminate();
+      });
+      w.once('error', reject);
+    });
+  } catch {
+    return scanInProcess(rootPath, personalRoots, rc.extra_sfx_rules);
+  }
 });
 
+const READABLE_MEDIA_EXTS = new Set([
+  '.wav', '.mp3', '.aif', '.aiff', '.m4a', '.flac', '.ogg', '.aac', '.caf',
+  '.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi',
+]);
+
 ipcMain.handle('read-file-buffer', async (_e, filePath: string) => {
+  if (typeof filePath !== 'string' || !READABLE_MEDIA_EXTS.has(path.extname(filePath).toLowerCase())) {
+    throw new Error('Chỉ được đọc file âm thanh/video.');
+  }
   const buf = await fs.promises.readFile(filePath);
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 });
@@ -730,7 +807,16 @@ ipcMain.handle('reveal-in-explorer', (_e, filePath: string) => {
   if (filePath && fs.existsSync(filePath)) shell.showItemInFolder(filePath);
 });
 
-ipcMain.handle('open-external', (_e, url: string) => shell.openExternal(url));
+ipcMain.handle('open-external', (_e, url: string) => {
+  let parsed: URL;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return;
+  return shell.openExternal(parsed.toString());
+});
 
 ipcMain.on('start-native-drag', (event, filePath: string) => {
   if (filePath && fs.existsSync(filePath)) {
@@ -753,12 +839,40 @@ ipcMain.handle('sync-remote-config', async () => {
   return parsed;
 });
 
+// Release last returned by check-for-updates; install-update only accepts this one.
+let lastCheckedRelease: ReleaseManifest | null = null;
+
+/** electron-builder sets this env var when running the Portable .exe */
+function isPortableBuild(): boolean {
+  return !!process.env.PORTABLE_EXECUTABLE_FILE;
+}
+
+function getUpdateRepo(): string {
+  const cfg = readBundledJson('update_config.json', { github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound' });
+  return cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
+}
+
+/** Only accept assets served from this repo's GitHub Releases. */
+function isTrustedReleaseUrl(url: string, repo: string): boolean {
+  try {
+    const u = new URL(url);
+    return (
+      u.protocol === 'https:' &&
+      u.hostname === 'github.com' &&
+      u.pathname.toLowerCase().startsWith(`/${repo.toLowerCase()}/releases/download/`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; currentVersion: string; release?: ReleaseManifest }> => {
   const cfg = readBundledJson('update_config.json', {
     version: app.getVersion() || '1.2.0',
     github_repo: 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound',
   });
-  const currentVersion = cfg.version || app.getVersion() || '1.2.0';
+  // package.json version is baked into the build; update_config.json may be stale.
+  const currentVersion = app.getVersion() || cfg.version || '1.2.0';
   const repo = cfg.github_repo || 'ntvmedia35/tndp-x-fcxpvn-x-multiplysound';
   const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
     headers: {
@@ -775,7 +889,8 @@ ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; curr
   const preferredAsset =
     assets.find((a) => {
       const n = String(a.name || '').toLowerCase();
-      return isWin ? n.endsWith('.exe') && n.includes('setup') : n.endsWith('.zip') && n.includes('app');
+      const wanted = isPortableBuild() ? 'portable' : 'setup';
+      return isWin ? n.endsWith('.exe') && n.includes(wanted) : n.endsWith('.zip') && n.includes('app');
     }) ||
     assets.find((a) => {
       const n = String(a.name || '').toLowerCase();
@@ -802,6 +917,7 @@ ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; curr
     size_bytes: Number(preferredAsset.size || 0),
   };
 
+  lastCheckedRelease = release;
   return {
     hasUpdate: isNewerSemVer(tag, currentVersion),
     currentVersion,
@@ -809,8 +925,25 @@ ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; curr
   };
 });
 
-ipcMain.handle('install-update', async (_e, downloadUrl: string, assetName: string, expectedSha256?: string) => {
-  const destPath = path.join(os.tmpdir(), `fcxp_update_${Date.now()}_${assetName}`);
+ipcMain.handle('install-update', async (_e, requestedUrl: string) => {
+  const rel = lastCheckedRelease;
+  if (!rel || rel.download_url !== requestedUrl) {
+    throw new Error('Hãy bấm "Kiểm tra ngay" trước khi cập nhật.');
+  }
+  const repo = getUpdateRepo();
+  if (!isTrustedReleaseUrl(rel.download_url, repo)) {
+    throw new Error('Bản cập nhật không đến từ GitHub Releases của ứng dụng. Đã huỷ.');
+  }
+  const expectedSha256 = (rel.sha256 || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expectedSha256)) {
+    throw new Error('Bản phát hành không có mã SHA-256 nên không thể xác minh. Đã huỷ cập nhật.');
+  }
+  const downloadUrl = rel.download_url;
+  const assetName = path.basename(rel.asset_name || 'update.exe').replace(/[^\w.\-]/g, '_');
+  // Portable builds can't replace themselves: save the new .exe to Downloads for the user.
+  const destPath = isPortableBuild()
+    ? path.join(app.getPath('downloads'), assetName)
+    : path.join(os.tmpdir(), `fcxp_update_${Date.now()}_${assetName}`);
   mainWindow?.webContents.send('update-progress', { stage: 'Đang tải bản cập nhật…', percent: 5 });
 
   const resp = await net.fetch(downloadUrl);
@@ -840,10 +973,10 @@ ipcMain.handle('install-update', async (_e, downloadUrl: string, assetName: stri
   }
   await new Promise<void>((resolve) => fileStream.end(resolve));
 
-  if (expectedSha256 && expectedSha256.length === 64) {
+  {
     mainWindow?.webContents.send('update-progress', { stage: 'Đang kiểm tra mã SHA-256…', percent: 97 });
     const actual = hash.digest('hex').toLowerCase();
-    if (actual !== expectedSha256.toLowerCase()) {
+    if (actual !== expectedSha256) {
       fs.rmSync(destPath, { force: true });
       throw new Error('Mã bảo mật SHA-256 không khớp! Đã huỷ cập nhật để bảo vệ ứng dụng.');
     }
@@ -851,7 +984,7 @@ ipcMain.handle('install-update', async (_e, downloadUrl: string, assetName: stri
 
   mainWindow?.webContents.send('update-progress', { stage: 'Đang khởi chạy bộ nâng cấp…', percent: 100 });
 
-  if (process.platform === 'win32' && destPath.toLowerCase().endsWith('.exe')) {
+  if (process.platform === 'win32' && destPath.toLowerCase().endsWith('.exe') && !isPortableBuild()) {
     const isSetup = assetName.toLowerCase().includes('setup');
     const child = spawn(destPath, isSetup ? ['/S'] : [], {
       detached: true,

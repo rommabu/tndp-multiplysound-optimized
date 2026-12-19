@@ -21,6 +21,17 @@ await esbuild.build({
 });
 
 await esbuild.build({
+  entryPoints: [path.join(root, 'src/main/scanWorker.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  external: ['electron'],
+  outfile: path.join(dist, 'scanWorker.js'),
+  sourcemap: false,
+});
+
+await esbuild.build({
   entryPoints: [path.join(root, 'src/main/preload.ts')],
   bundle: true,
   platform: 'node',

@@ -498,6 +498,9 @@ final class AppUpdater: ObservableObject {
             guard let downloadURL = srcURL else {
                 throw NSError(domain: "Updater", code: 10, userInfo: [NSLocalizedDescriptionKey: "Đường dẫn tải không hợp lệ"])
             }
+            if !downloadURL.isFileURL && downloadURL.scheme?.lowercased() != "https" {
+                throw NSError(domain: "Updater", code: 10, userInfo: [NSLocalizedDescriptionKey: "Chỉ chấp nhận bản cập nhật tải qua HTTPS."])
+            }
 
             if downloadURL.isFileURL {
                 try FileManager.default.copyItem(at: downloadURL, to: zipDest)
@@ -512,9 +515,16 @@ final class AppUpdater: ObservableObject {
                 }
             }
 
-            // 2. Cryptographic SHA-256 verification (when provided in manifest)
-            if let expectedRaw = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-               expectedRaw.count == 64 {
+            // 2. Cryptographic SHA-256 verification (required for downloaded updates)
+            let expectedRaw = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let isHex64 = expectedRaw.count == 64 && expectedRaw.allSatisfy { $0.isHexDigit }
+            if !downloadURL.isFileURL && !isHex64 {
+                try? FileManager.default.removeItem(at: stageDir)
+                throw NSError(domain: "Updater", code: 15, userInfo: [
+                    NSLocalizedDescriptionKey: "Bản phát hành không có mã SHA-256 nên không thể xác minh. Đã huỷ cập nhật."
+                ])
+            }
+            if isHex64 {
                 phase = .verifying
                 let actual = try Self.sha256Hex(of: zipDest)
                 guard actual == expectedRaw else {
@@ -640,12 +650,6 @@ final class AppUpdater: ObservableObject {
             throw NSError(domain: "Updater", code: 14, userInfo: [NSLocalizedDescriptionKey: "Gói TNDP x FCXPVN x Multiplysound.app tải về bị thiếu tệp thực thi hợp lệ."])
         }
 
-        // Strip macOS quarantine attribute so ad-hoc signed updates relaunch seamlessly
-        let xattr = Process()
-        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        xattr.arguments = ["-cr", foundApp.path]
-        try? xattr.run()
-        xattr.waitUntilExit()
 
         return foundApp
     }
@@ -689,7 +693,6 @@ final class AppUpdater: ObservableObject {
         fi
 
         if /usr/bin/ditto "$NEW_APP" "$TARGET_APP"; then
-          /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
           rm -rf "$BACKUP_APP"
           /usr/bin/open "$TARGET_APP"
           rm -rf "$STAGE_DIR"
