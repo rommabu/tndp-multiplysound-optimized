@@ -51,12 +51,13 @@ struct ComposeRequest {
 }
 
 enum AIEngine: String, CaseIterable, Identifiable {
-    case auto, chatgpt, deepseek, gemini, offline
+    case auto, chatgpt, claude, deepseek, gemini, offline
     var id: String { rawValue }
     var label: String {
         switch self {
         case .auto: return "Tự động"
         case .chatgpt: return "ChatGPT"
+        case .claude: return "Claude"
         case .deepseek: return "DeepSeek"
         case .gemini: return "Gemini"
         case .offline: return "Offline"

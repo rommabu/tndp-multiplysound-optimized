@@ -440,6 +440,45 @@ enum VideoSFXComposer {
                                     engineLabel: "ChatGPT · \(client.model)", usage: usage)
     }
 
+    /// Claude through the user's own Claude Code CLI (Claude Pro/Max plan, no API key).
+    static func composeWithClaude(_ req: VideoSFXRequest, items: [SoundItem], client: ClaudeCodeClient) async throws -> Arrangement {
+        let pool = filterPoolForMode(items, mode: req.mode)
+        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
+
+        let shotsWithImages = req.analysis.shots.filter { $0.jpegData != nil }
+        let selectedShots: [VideoShot]
+        if shotsWithImages.count <= 10 {
+            selectedShots = shotsWithImages
+        } else {
+            var picked: [VideoShot] = []
+            let step = Double(shotsWithImages.count - 1) / 9.0
+            for k in 0..<10 {
+                let idx = min(shotsWithImages.count - 1, Int((Double(k) * step).rounded()))
+                picked.append(shotsWithImages[idx])
+            }
+            selectedShots = picked
+        }
+
+        var content: [[String: Any]] = []
+        if !selectedShots.isEmpty {
+            content.append(["type": "text", "text": "KEYFRAMES FROM THE VIDEO (inspect visual mood, action, environment, lighting, and on-screen titles/logos):"])
+            for s in selectedShots {
+                guard let jpeg = s.jpegData else { continue }
+                content.append(["type": "text", "text": String(format: "[Shot #%d at t = %.2fs (%.2fs–%.2fs)]:", s.index, s.keyframeTime, s.start, s.end)])
+                content.append([
+                    "type": "image",
+                    "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()],
+                ])
+            }
+        }
+        content.append(["type": "text", "text": report])
+
+        let (text, usage) = try await client.generate(system: effectiveSystemPrompt + jsonFormatInstruction, content: content)
+        return try buildArrangement(from: text, req: req, pool: pool, map: map,
+                                    engineLabel: "Claude Vision · \(client.model)", usage: usage)
+    }
+
     // MARK: - Decode & Precision Frame Alignment
 
     static func alignOffset(for item: SoundItem, targetTime: Double, alignment: String, requestedLength: Double, videoDuration: Double) -> (offset: Double, length: Double?, fadeIn: Double?, fadeOut: Double?) {

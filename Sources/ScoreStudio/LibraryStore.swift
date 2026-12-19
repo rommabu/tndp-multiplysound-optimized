@@ -124,7 +124,7 @@ final class LibraryStore: ObservableObject {
         stackGridBPM = defaults.object(forKey: "gridBPM") as? Int ?? 120
         stackSnap = defaults.object(forKey: "snap") as? Bool ?? true
         LibraryStore.current = self
-        if autoPrefer == "claude" { autoPrefer = "deepseek" }
+        Task { await detectClaude() }
         if !defaults.bool(forKey: "migratedDeepSeek41Flash") {
             defaults.set(true, forKey: "migratedDeepSeek41Flash")
             if deepSeekModel.isEmpty || deepSeekModel == "deepseek-chat" {
@@ -564,6 +564,20 @@ final class LibraryStore: ObservableObject {
     @Published var openAIStatus: String?
     @Published var openAIQuotaOk: Bool = true
 
+    // Claude through the locally installed Claude Code CLI (uses the user's Claude Pro/Max sign-in, no API key)
+    @Published var claudeModel: String = UserDefaults.standard.string(forKey: "claudeModel") ?? "sonnet" {
+        didSet { defaults.set(claudeModel, forKey: "claudeModel") }
+    }
+    @Published var claudeCLIPath: String = UserDefaults.standard.string(forKey: "claudeCLIPath") ?? "" {
+        didSet { defaults.set(claudeCLIPath, forKey: "claudeCLIPath") }
+    }
+    /// Executable found on this Mac (nil = Claude Code not installed / not found).
+    @Published var claudeExecutable: URL?
+    @Published var claudeStatus: String?
+    /// False after Claude Code reported "not logged in" or a plan usage limit; reset on a good check.
+    @Published var claudeReady: Bool = true
+    var hasClaudeCLI: Bool { claudeExecutable != nil }
+
     @Published var geminiModel: String = UserDefaults.standard.string(forKey: "geminiModel") ?? "" {
         didSet { defaults.set(geminiModel, forKey: "geminiModel") }
     }
@@ -636,6 +650,82 @@ final class LibraryStore: ObservableObject {
         } else {
             showToast("Đã xoá ChatGPT API key")
         }
+    }
+
+    /// Look for the `claude` command (off the main thread: may ask the login shell).
+    func detectClaude() async {
+        let custom = claudeCLIPath
+        let found = await Task.detached { ClaudeCodeClient.locate(customPath: custom) }.value
+        claudeExecutable = found
+        if found == nil {
+            claudeStatus = custom.isEmpty
+                ? "Chưa tìm thấy Claude Code trên máy này"
+                : "✗ Không có lệnh claude chạy được tại \(custom)"
+        } else if claudeStatus == nil || claudeStatus?.hasPrefix("Chưa tìm thấy") == true || claudeStatus?.hasPrefix("✗") == true {
+            claudeStatus = "Đã tìm thấy Claude Code tại \(found!.path) · bấm Kiểm tra để thử đăng nhập"
+        }
+    }
+
+    /// Finds the CLI, reads its version, and sends a tiny prompt to confirm it is signed in.
+    @discardableResult
+    func verifyClaude() async -> Bool {
+        claudeStatus = "Đang tìm Claude Code…"
+        await detectClaude()
+        guard let exe = claudeExecutable else { claudeReady = false; return false }
+        let client = ClaudeCodeClient(executable: exe, model: claudeModel.isEmpty ? "sonnet" : claudeModel, timeout: 120)
+        do {
+            let v = try await client.version()
+            claudeStatus = "Claude Code \(v) · đang gửi thử 1 câu hỏi ngắn…"
+            let t0 = Date()
+            let usage = try await client.ping()
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            QuotaMonitor.shared.record(model: "claude-\(client.model)", kind: "ping", ok: true, tokens: usage, error: nil)
+            claudeReady = true
+            claudeStatus = "✓ Claude Code \(v) đã đăng nhập · \(client.model) trả lời sau \(ms) ms"
+            return true
+        } catch {
+            QuotaMonitor.shared.record(model: "claude-\(client.model)", kind: "ping", ok: false, tokens: nil, error: error)
+            claudeReady = false
+            claudeStatus = "⚠ " + ClaudeCodeError.describe(error)
+            return false
+        }
+    }
+
+    /// One Claude attempt chain (chosen model, then Sonnet as fallback). Returns nil and appends to `errors` on failure.
+    private func runClaudeAttempts(kind: String, errors: inout [String], status: (String, Bool) -> String,
+                                   _ body: (ClaudeCodeClient) async throws -> Arrangement) async -> Arrangement? {
+        if claudeExecutable == nil { await detectClaude() }
+        guard let exe = claudeExecutable else {
+            errors.append("Claude: \(ClaudeCodeError.notInstalled.localizedDescription)")
+            return nil
+        }
+        let primary = claudeModel.isEmpty ? "sonnet" : claudeModel
+        var attempts = [primary]
+        if primary != "sonnet" { attempts.append("sonnet") }
+        for (n, model) in attempts.enumerated() {
+            if Task.isCancelled { return nil }
+            composeStatus = status(model, errors.isEmpty && n == 0)
+            let client = ClaudeCodeClient(executable: exe, model: model)
+            do {
+                var r = try await body(client)
+                QuotaMonitor.shared.record(model: "claude-\(model)", kind: kind, ok: true, tokens: r.tokenUsage, error: nil)
+                claudeReady = true
+                if !errors.isEmpty {
+                    r.notice = "\(errors.joined(separator: "; ")) → đã tự chuyển sang \(r.engine)."
+                }
+                return r
+            } catch {
+                if Task.isCancelled || error is CancellationError { return nil }
+                QuotaMonitor.shared.record(model: "claude-\(model)", kind: kind, ok: false, tokens: nil, error: error)
+                switch error as? ClaudeCodeError {
+                case .notLoggedIn?, .usageLimit?, .notInstalled?: claudeReady = false
+                default: break
+                }
+                errors.append("Claude (\(model)): \(ClaudeCodeError.describe(error))")
+                if !ClaudeCodeError.isRetryableWithOtherModel(error) { return nil }
+            }
+        }
+        return nil
     }
 
     @discardableResult
@@ -828,9 +918,10 @@ final class LibraryStore: ObservableObject {
         switch aiEngine {
         case .offline: return false
         case .chatgpt: return oaReady
+        case .claude: return hasClaudeCLI && claudeReady
         case .deepseek: return dsReady
         case .gemini: return hasGeminiKey
-        case .auto: return oaReady || dsReady || hasGeminiKey
+        case .auto: return oaReady || dsReady || hasGeminiKey || (hasClaudeCLI && claudeReady)
         }
     }
 
@@ -854,17 +945,21 @@ final class LibraryStore: ObservableObject {
         let allOrder: [String]
         switch autoPrefer {
         case "openai", "chatgpt":
-            allOrder = ["openai", "deepseek", "gemini"]
+            allOrder = ["openai", "deepseek", "gemini", "claude"]
         case "gemini":
-            allOrder = ["gemini", "openai", "deepseek"]
+            allOrder = ["gemini", "openai", "deepseek", "claude"]
+        case "claude":
+            allOrder = ["claude", "openai", "deepseek", "gemini"]
         default:
-            allOrder = ["deepseek", "openai", "gemini"]
+            allOrder = ["deepseek", "openai", "gemini", "claude"]
         }
         let healthy = allOrder.filter {
             ($0 == "openai" && oaReady) || ($0 == "deepseek" && dsReady) || ($0 == "gemini" && hasGeminiKey)
+                || ($0 == "claude" && hasClaudeCLI && claudeReady)
         }
         let fallbackConfigured = allOrder.filter { p in
-            !healthy.contains(p) && ((p == "openai" && hasOpenAIKey) || (p == "deepseek" && hasDeepSeekKey))
+            !healthy.contains(p) && ((p == "openai" && hasOpenAIKey) || (p == "deepseek" && hasDeepSeekKey)
+                || (p == "claude" && hasClaudeCLI))
         }
         return healthy + fallbackConfigured
     }
@@ -873,12 +968,14 @@ final class LibraryStore: ObservableObject {
         switch aiEngine {
         case .offline: return "Offline"
         case .chatgpt: return hasOpenAIKey ? shortOpenAILabel : "ChatGPT (chưa có key)"
+        case .claude: return hasClaudeCLI ? "Claude · \(claudeModel)" : "Claude (chưa cài Claude Code)"
         case .deepseek: return hasDeepSeekKey ? shortDeepSeekLabel : "DeepSeek (chưa có key)"
         case .gemini: return hasGeminiKey ? "Gemini" : "Gemini (chưa có key)"
         case .auto:
             guard let first = activeProvidersInAutoOrder.first else { return "Offline" }
             switch first {
             case "openai": return shortOpenAILabel
+            case "claude": return "Claude · \(claudeModel)"
             case "deepseek": return shortDeepSeekLabel
             case "gemini": return "Gemini"
             default: return "Offline"
@@ -914,6 +1011,8 @@ final class LibraryStore: ObservableObject {
         case .chatgpt:
             if !oaKey.isEmpty { providers = ["openai"] }
             else { missingKeyNotice = "Chưa có ChatGPT API key – đã dùng bộ quy tắc offline." }
+        case .claude:
+            providers = ["claude"]
         case .deepseek:
             if !dsKey.isEmpty { providers = ["deepseek"] }
             else { missingKeyNotice = "Chưa có DeepSeek API key – đã dùng bộ quy tắc offline." }
@@ -969,6 +1068,12 @@ final class LibraryStore: ObservableObject {
                             errors.append("ChatGPT (\(model)): \(OpenAIError.describe(error))")
                             if !OpenAIError.isRetryableWithOtherModel(error) { break }
                         }
+                    }
+                } else if prov == "claude" {
+                    got = await runClaudeAttempts(kind: "compose", errors: &errors, status: { model, first in
+                        first ? "Đang hỏi Claude (\(model)) qua Claude Code…" : "Thử lại bằng Claude (\(model))…"
+                    }) { client in
+                        try await ClaudeComposer.compose(req, items: lib, client: client)
                     }
                 } else if prov == "deepseek" {
                     let primary = deepSeekModel.isEmpty ? "deepseek-flash" : deepSeekModel
@@ -1200,6 +1305,8 @@ final class LibraryStore: ObservableObject {
         case .chatgpt:
             if !oaKey.isEmpty { providers = ["openai"] }
             else { missingKeyNotice = "Chưa có ChatGPT API key – đã dùng bộ quy tắc Video AI Offline." }
+        case .claude:
+            providers = ["claude"]
         case .deepseek:
             if !dsKey.isEmpty { providers = ["deepseek"] }
             else { missingKeyNotice = "Chưa có DeepSeek API key – đã dùng bộ quy tắc Video AI Offline." }
@@ -1275,6 +1382,12 @@ final class LibraryStore: ObservableObject {
                             errors.append("ChatGPT (\(model)): \(OpenAIError.describe(error))")
                             if !OpenAIError.isRetryableWithOtherModel(error) { break }
                         }
+                    }
+                } else if prov == "claude" {
+                    got = await runClaudeAttempts(kind: "video-sfx", errors: &errors, status: { model, first in
+                        first ? "Claude Vision (\(model)) đang xem khung hình & ghép SFX qua Claude Code…" : "Thử lại bằng Claude (\(model))…"
+                    }) { client in
+                        try await VideoSFXComposer.composeWithClaude(req, items: lib, client: client)
                     }
                 } else if prov == "deepseek" {
                     let primary = deepSeekModel.isEmpty ? "deepseek-flash" : deepSeekModel
