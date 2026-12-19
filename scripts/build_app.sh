@@ -15,7 +15,7 @@ fi
 VER="${SS_VERSION:-$VER}"
 BUILD="${SS_BUILD:-$BUILD}"
 
-swift build -c release --disable-sandbox -Xswiftc -no-whole-module-optimization
+swift build -c release --disable-sandbox
 BIN="$ROOT/.build/release/ScoreStudio"
 
 if [ ! -f "$ROOT/build/AppIcon.icns" ]; then
