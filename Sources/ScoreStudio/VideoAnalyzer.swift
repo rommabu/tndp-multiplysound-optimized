@@ -40,12 +40,12 @@ struct VideoEvent: Identifiable, Codable, Hashable {
 
         var color: Color {
             switch self {
-            case .cut: return Color(red: 0.35, green: 0.82, blue: 0.98)
-            case .motionPeak: return Color(red: 1.0, green: 0.58, blue: 0.25)
-            case .flash: return Color(red: 1.0, green: 0.88, blue: 0.32)
-            case .titleCard: return Color(red: 0.96, green: 0.48, blue: 0.78)
-            case .fade: return Color(red: 0.72, green: 0.58, blue: 1.0)
-            case .audioPeak: return Color(red: 0.45, green: 0.90, blue: 0.62)
+            case .cut: return Color.cyan
+            case .motionPeak: return Color.orange
+            case .flash: return Color.yellow
+            case .titleCard: return Color.pink
+            case .fade: return Color.purple
+            case .audioPeak: return Color.green
             }
         }
     }

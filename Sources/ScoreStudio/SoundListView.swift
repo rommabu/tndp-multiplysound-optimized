@@ -146,7 +146,7 @@ struct SoundRow: View {
                     Circle().fill(playing ? color : color.opacity(0.16))
                     Image(systemName: playing ? "stop.fill" : "play.fill")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(playing ? .black : color)
+                        .foregroundStyle(playing ? .white : color)
                         .offset(x: playing ? 0 : 1)
                 }
                 .frame(width: 30, height: 30)

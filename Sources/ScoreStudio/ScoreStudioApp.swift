@@ -18,8 +18,6 @@ struct ScoreStudioApp: App {
                 .environmentObject(audio)
                 .environmentObject(audio.clock)
                 .frame(minWidth: 1180, minHeight: 720)
-                .preferredColorScheme(.dark)
-                .tint(Theme.accent)
         }
         .windowToolbarStyle(.unified)
         .commands { AppCommands(store: store, audio: audio) }
@@ -27,8 +25,6 @@ struct ScoreStudioApp: App {
         Settings {
             SettingsView()
                 .environmentObject(store)
-                .preferredColorScheme(.dark)
-                .tint(Theme.accent)
         }
     }
 }
@@ -36,7 +32,6 @@ struct ScoreStudioApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.activate(ignoringOtherApps: true)
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {

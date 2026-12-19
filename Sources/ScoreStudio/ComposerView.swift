@@ -53,7 +53,7 @@ struct ComposerView: View {
         HStack(alignment: .center, spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.accent, Color(red: 0.85, green: 0.45, blue: 0.75)],
+                    .fill(LinearGradient(colors: [Theme.accent, Color.pink],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                 Image(systemName: "wand.and.stars").font(.system(size: 22, weight: .bold)).foregroundStyle(.black.opacity(0.8))
             }
@@ -123,7 +123,7 @@ struct ComposerView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .buttonStyle(.bordered)
-                        .tint(Color(red: 0.35, green: 0.82, blue: 0.98))
+                        .tint(Color.cyan)
                         .controlSize(.small)
                     }
                 }
@@ -195,7 +195,7 @@ struct ComposerView: View {
             sourceLibraryBar
 
             if store.aiEngine == .chatgpt && !store.hasOpenAIKey {
-                let oaGreen = Color(red: 0.16, green: 0.82, blue: 0.62)
+                let oaGreen = Color.green
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Chưa có ChatGPT (OpenAI) API key – dán trực tiếp vào ô dưới (hoặc copy key rồi bấm Dán & Lưu):")
                         .font(.caption.weight(.semibold))
@@ -216,7 +216,7 @@ struct ComposerView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Chưa có DeepSeek API key – dán trực tiếp vào ô dưới (hoặc copy key rồi bấm Dán & Lưu):")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(red: 0.35, green: 0.72, blue: 1.0))
+                        .foregroundStyle(Color.blue)
                     APIKeyInputRow(
                         providerTitle: "DeepSeek API Key",
                         placeholder: "sk-…",
@@ -228,7 +228,7 @@ struct ComposerView: View {
                     )
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.08)))
             } else if store.aiEngine == .gemini && !store.hasGeminiKey {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Chưa có Gemini API key – dán trực tiếp vào ô dưới (hoặc copy key rồi bấm Dán & Lưu):")
@@ -285,7 +285,7 @@ struct ComposerView: View {
         let cands = store.composeCandidateItems
         let addedCount = cands.filter { $0.id.hasPrefix("my:") }.count
         let multCount = cands.count - addedCount
-        let addedCyan = Color(red: 0.35, green: 0.78, blue: 0.98)
+        let addedCyan = Color.cyan
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -349,10 +349,10 @@ struct ComposerView: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(enabled ? tint.opacity(0.16) : Color.white.opacity(0.04))
+                                    Capsule().fill(enabled ? tint.opacity(0.16) : Color.primary.opacity(0.04))
                                 )
                                 .overlay(
-                                    Capsule().strokeBorder(enabled ? tint.opacity(0.55) : Color.white.opacity(0.1))
+                                    Capsule().strokeBorder(enabled ? tint.opacity(0.55) : Color.primary.opacity(0.1))
                                 )
                             }
                             .buttonStyle(.plain)
@@ -380,8 +380,8 @@ struct ComposerView: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.035)))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08)))
         .dropDestination(for: URL.self) { urls, _ in
             let dirs = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
             guard !dirs.isEmpty else { return false }
@@ -423,7 +423,7 @@ struct ResultCard: View {
 
     var body: some View {
         let a = arrangement
-        let addedCyan = Color(red: 0.35, green: 0.78, blue: 0.98)
+        let addedCyan = Color.cyan
         let addedLayerCount = store.stack.compactMap { store.item($0.itemID) }.filter { $0.id.hasPrefix("my:") }.count
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
@@ -438,9 +438,9 @@ struct ResultCard: View {
                             Pill(text: "\(addedLayerCount) lớp kho thêm vào", color: addedCyan, systemImage: "folder.fill")
                         }
                         let engineColor: Color = a.engine.hasPrefix("ChatGPT")
-                            ? Color(red: 0.16, green: 0.82, blue: 0.62)
+                            ? Color.green
                             : a.engine.hasPrefix("DeepSeek")
-                                ? Color(red: 0.35, green: 0.72, blue: 1.0)
+                                ? Color.blue
                                 : (a.engine.hasPrefix("Gemini") ? .green : .orange)
                         Pill(text: a.engine, color: engineColor, systemImage: "cpu")
                         if let u = a.tokenUsage {
@@ -719,7 +719,7 @@ struct AISettingsForm: View {
     var body: some View {
         let dsModels = store.deepSeekModels.isEmpty ? DeepSeekClient.defaultModels : store.deepSeekModels
         let oaModels = store.openAIModels.isEmpty ? OpenAIClient.defaultModels : store.openAIModels
-        let oaGreen = Color(red: 0.16, green: 0.82, blue: 0.62)
+        let oaGreen = Color.green
         let isV4OrFlash = store.deepSeekModel.lowercased().contains("flash") || store.deepSeekModel.lowercased().contains("v4")
         let configuredCount = (store.hasOpenAIKey ? 1 : 0) + (store.hasDeepSeekKey ? 1 : 0) + (store.hasGeminiKey ? 1 : 0)
         VStack(alignment: .leading, spacing: 12) {
@@ -832,7 +832,7 @@ struct AISettingsForm: View {
                     HStack {
                         Label("DeepSeek API (4.1 Flash · V4 · V3)", systemImage: "brain.head.profile")
                             .font(.headline)
-                            .foregroundStyle(Color(red: 0.35, green: 0.72, blue: 1.0))
+                            .foregroundStyle(Color.blue)
                         Spacer()
                         Link("Lấy key tại platform.deepseek.com →",
                              destination: URL(string: "https://platform.deepseek.com/api_keys")!)

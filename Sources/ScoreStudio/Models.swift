@@ -77,10 +77,10 @@ enum Tonality: String, Codable {
 
     var color: Color {
         switch self {
-        case .major: return Color(red: 0.98, green: 0.76, blue: 0.33)
-        case .minor: return Color(red: 0.52, green: 0.62, blue: 1.0)
-        case .both: return Color(red: 0.78, green: 0.58, blue: 0.98)
-        case .unspecified: return Color(red: 0.55, green: 0.85, blue: 0.75)
+        case .major: return Color.yellow
+        case .minor: return Color.blue
+        case .both: return Color.purple
+        case .unspecified: return Color.teal
         case .anyKey, .atonal: return Color.gray
         }
     }
@@ -189,21 +189,21 @@ enum CategoryStyle {
 
     static func color(for name: String) -> Color {
         let n = name.lowercased()
-        if n.contains("whoosh") { return Color(red: 0.55, green: 0.80, blue: 0.95) }
-        if n.contains("boom") { return Color(red: 1.0, green: 0.58, blue: 0.35) }
-        if n.contains("ambien") { return Color(red: 0.52, green: 0.85, blue: 0.58) }
-        if n.contains("story loop") { return Color(red: 0.38, green: 0.88, blue: 0.78) }
-        if n.contains("progression") { return Color(red: 0.96, green: 0.62, blue: 0.42) }
-        if n.contains("chptrs") { return Color(red: 0.95, green: 0.68, blue: 0.88) }
-        if n.contains("pad") || n.contains("drone") || n.contains("texture") { return Color(red: 0.45, green: 0.70, blue: 1.0) }
-        if n.contains("riff") || (n.contains("melod") && !n.contains("hit") && !n.contains("riser") && !n.contains("transition")) { return Color(red: 0.98, green: 0.72, blue: 0.40) }
-        if n.contains("rhythm") { return Color(red: 0.55, green: 0.90, blue: 0.60) }
-        if n.contains("drum") { return Color(red: 1.0, green: 0.48, blue: 0.45) }
-        if n.contains("hit") { return Color(red: 1.0, green: 0.38, blue: 0.62) }
-        if n.contains("riser") || n.contains("swell") { return Color(red: 0.75, green: 0.55, blue: 1.0) }
-        if n.contains("transition") { return Color(red: 0.35, green: 0.85, blue: 0.85) }
-        if n.contains("click") || n.contains("clock") { return Color(red: 0.85, green: 0.80, blue: 0.55) }
-        if n.contains("foley") { return Color(red: 0.52, green: 0.85, blue: 0.58) }
+        if n.contains("whoosh") { return Color.cyan }
+        if n.contains("boom") { return Color.orange }
+        if n.contains("ambien") { return Color.green }
+        if n.contains("story loop") { return Color.teal }
+        if n.contains("progression") { return Color.orange }
+        if n.contains("chptrs") { return Color.pink }
+        if n.contains("pad") || n.contains("drone") || n.contains("texture") { return Color.blue }
+        if n.contains("riff") || (n.contains("melod") && !n.contains("hit") && !n.contains("riser") && !n.contains("transition")) { return Color.yellow }
+        if n.contains("rhythm") { return Color.green }
+        if n.contains("drum") { return Color.red }
+        if n.contains("hit") { return Color.pink }
+        if n.contains("riser") || n.contains("swell") { return Color.purple }
+        if n.contains("transition") { return Color.teal }
+        if n.contains("click") || n.contains("clock") { return Color.yellow }
+        if n.contains("foley") { return Color.green }
         return .accentColor
     }
 }

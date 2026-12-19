@@ -41,7 +41,7 @@ struct StackView: View {
                     Label("Xem cùng Video", systemImage: "film.stack")
                 }
                 .buttonStyle(.bordered)
-                .tint(Color(red: 0.35, green: 0.82, blue: 0.98))
+                .tint(Color.cyan)
                 .help("Mở giao diện Stack nằm ngay dưới khung hình Video")
             }
             Button {
@@ -231,7 +231,7 @@ struct LaneHeader: View {
                         Button { lane.muted.toggle() } label: {
                             Text("M").font(.system(size: 10, weight: .heavy))
                                 .frame(width: 18, height: 16)
-                                .background(RoundedRectangle(cornerRadius: 3).fill(lane.muted ? Color.orange : Color.white.opacity(0.1)))
+                                .background(RoundedRectangle(cornerRadius: 3).fill(lane.muted ? Color.orange : Color.primary.opacity(0.1)))
                                 .foregroundStyle(lane.muted ? .black : .secondary)
                         }
                         .buttonStyle(.plain)
@@ -399,7 +399,7 @@ struct GridBackground: View {
             while CGFloat(t * pps) < size.width {
                 let x = CGFloat(t * pps)
                 var p = Path(); p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height))
-                ctx.stroke(p, with: .color(.white.opacity(0.06)), lineWidth: 1)
+                ctx.stroke(p, with: .color(.primary.opacity(0.06)), lineWidth: 1)
                 t += secStep
             }
             if let g = gridStep, g * pps >= 6 {
@@ -420,7 +420,7 @@ struct GridBackground: View {
                 var p = Path()
                 p.move(to: CGPoint(x: x, y: 0))
                 p.addLine(to: CGPoint(x: x, y: size.height))
-                ctx.stroke(p, with: .color(Color(red: 0.35, green: 0.82, blue: 0.98).opacity(0.18)),
+                ctx.stroke(p, with: .color(Color.cyan.opacity(0.18)),
                            style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
         }
@@ -441,7 +441,7 @@ struct Ruler: View {
                 let x = CGFloat(t * pps)
                 let major = t.truncatingRemainder(dividingBy: labelEvery) == 0
                 var p = Path(); p.move(to: CGPoint(x: x, y: size.height)); p.addLine(to: CGPoint(x: x, y: size.height - (major ? 10 : 5)))
-                ctx.stroke(p, with: .color(.white.opacity(major ? 0.5 : 0.25)), lineWidth: 1)
+                ctx.stroke(p, with: .color(.primary.opacity(major ? 0.5 : 0.25)), lineWidth: 1)
                 if major {
                     ctx.draw(Text(formatTime(t)).font(.system(size: 9, design: .monospaced)).foregroundColor(.secondary),
                              at: CGPoint(x: x + 3, y: 8), anchor: .leading)

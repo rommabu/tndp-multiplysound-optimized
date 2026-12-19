@@ -14,7 +14,7 @@ struct ContentView: View {
                 if let ann = updater.remoteConfig.announcement?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !ann.isEmpty, ann != updater.announcementDismissed {
                     HStack(spacing: 8) {
-                        Image(systemName: "megaphone.fill").foregroundStyle(Color(red: 0.35, green: 0.82, blue: 0.98))
+                        Image(systemName: "megaphone.fill").foregroundStyle(Color.cyan)
                         Text(ann).font(.caption.weight(.medium)).lineLimit(2)
                         Spacer()
                         Button {
@@ -24,7 +24,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color(red: 0.35, green: 0.82, blue: 0.98).opacity(0.12))
+                    .background(Color.cyan.opacity(0.12))
                     Divider().opacity(0.3)
                 }
                 if store.selection == .videoSFX {
@@ -67,8 +67,8 @@ struct ContentView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Capsule().fill(Color(red: 0.22, green: 0.85, blue: 0.58)))
-                        .foregroundStyle(.black)
+                        .background(Capsule().fill(Color.green))
+                        .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
                     .help("Đã có bản cập nhật mới v\(rel.version) – bấm để cập nhật ngay trong app")
@@ -160,8 +160,8 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { store.selection }, set: { if let v = $0 { store.selection = v } })) {
             Section("Sáng tác") {
-                row(.videoSFX, "Video AI SFX", "film.stack.fill", Color(red: 0.35, green: 0.82, blue: 0.98), store.videoURL == nil ? 0 : 1, showCount: false)
-                row(.composer, "AI Soạn nhạc", "wand.and.stars", Color(red: 0.95, green: 0.55, blue: 0.85), store.lastArrangement == nil ? 0 : 1, showCount: false)
+                row(.videoSFX, "Video AI SFX", "film.stack.fill", Color.cyan, store.videoURL == nil ? 0 : 1, showCount: false)
+                row(.composer, "AI Soạn nhạc", "wand.and.stars", Color.pink, store.lastArrangement == nil ? 0 : 1, showCount: false)
                 row(.stack, "Stack (xếp lớp)", "square.stack.3d.up.fill", Theme.accent, store.stack.count)
             }
             Section("Thư viện") {
@@ -260,8 +260,8 @@ struct SidebarView: View {
                                 .font(.system(size: 9.5, weight: .bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
-                                .background(Capsule().fill(Color(red: 0.22, green: 0.85, blue: 0.58)))
-                                .foregroundStyle(.black)
+                                .background(Capsule().fill(Color.green))
+                                .foregroundStyle(.white)
                         } else {
                             Text("v\(AppUpdater.shared.currentVersion)")
                                 .font(.caption2.monospacedDigit())
@@ -432,7 +432,7 @@ struct KeyBar: View {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(sel ? Theme.accent : (PitchClass.isBlack[pc] ? Color.black.opacity(0.35) : Color.white.opacity(0.08)))
                             )
-                            .foregroundStyle(sel ? .black : .primary)
+                            .foregroundStyle(sel ? .white : .primary)
                     }
                     .buttonStyle(.plain)
                     .help(PitchClass.longName(pc))

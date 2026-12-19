@@ -62,7 +62,7 @@ struct VideoStudioView: View {
     private let origAudioH: CGFloat = 44
     private let laneH: CGFloat = 66
     private let headerW: CGFloat = 250
-    private let videoCyan = Color(red: 0.35, green: 0.82, blue: 0.98)
+    private let videoCyan = Color.cyan
 
     private var activeTime: Double {
         audio.isStackPlaying ? clock.stackTime : cursor
@@ -133,7 +133,7 @@ struct VideoStudioView: View {
             VStack(spacing: 16) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(isDropTargeted ? videoCyan.opacity(0.14) : Color.white.opacity(0.03))
+                        .fill(isDropTargeted ? videoCyan.opacity(0.14) : Color.primary.opacity(0.03))
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(isDropTargeted ? videoCyan : videoCyan.opacity(0.35),
                                       style: StrokeStyle(lineWidth: isDropTargeted ? 2.5 : 1.5, dash: [8, 5]))
@@ -163,7 +163,7 @@ struct VideoStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(videoCyan)
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                             .controlSize(.large)
 
                             Button {
@@ -247,7 +247,7 @@ struct VideoStudioView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
 
                 // HUD Overlays
                 VStack {
@@ -281,7 +281,7 @@ struct VideoStudioView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(nearEv.kind.color.opacity(0.88), in: Capsule())
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                         }
                         Spacer()
                         Text("\(formatTimePrecise(activeTime)) / \(formatTimePrecise(videoDuration))")
@@ -482,7 +482,7 @@ struct VideoStudioView: View {
                         }
                     }
                     .padding(9)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.035)))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.035)))
                 }
 
                 // 2. Sound Design Mode & Density
@@ -556,7 +556,7 @@ struct VideoStudioView: View {
                                             .font(.system(size: 11, weight: on ? .semibold : .regular))
                                     }
                                     .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(Capsule().fill(on ? tint.opacity(0.16) : Color.white.opacity(0.04)))
+                                    .background(Capsule().fill(on ? tint.opacity(0.16) : Color.primary.opacity(0.04)))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -718,7 +718,7 @@ struct VideoStudioView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(videoCyan)
-                    .foregroundStyle(.black)
+                    .foregroundStyle(.white)
                     .controlSize(.small)
                     .help("Xuất ra file Video MP4/MOV đã ghép hoàn chỉnh các lớp SFX & nhạc")
                 }
@@ -805,7 +805,7 @@ struct VideoStudioView: View {
                                                 Text("M")
                                                     .font(.system(size: 9.5, weight: .heavy))
                                                     .frame(width: 17, height: 15)
-                                                    .background(RoundedRectangle(cornerRadius: 3).fill(audio.videoMuted ? Color.orange : Color.white.opacity(0.1)))
+                                                    .background(RoundedRectangle(cornerRadius: 3).fill(audio.videoMuted ? Color.orange : Color.primary.opacity(0.1)))
                                                     .foregroundStyle(audio.videoMuted ? .black : .secondary)
                                             }
                                             .buttonStyle(.plain)
@@ -988,12 +988,12 @@ struct VideoFilmstripTrack: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(Color(red: 0.35, green: 0.82, blue: 0.98).opacity(0.45), lineWidth: 1)
+                        .strokeBorder(Color.cyan.opacity(0.45), lineWidth: 1)
                 )
                 .padding(.top, 3)
             } else {
                 RoundedRectangle(cornerRadius: 5)
-                    .fill(Color(red: 0.35, green: 0.82, blue: 0.98).opacity(0.12))
+                    .fill(Color.cyan.opacity(0.12))
                     .frame(width: vidW, height: 50)
                     .overlay(
                         Text("Đang trích xuất dải khung hình…")
@@ -1013,7 +1013,7 @@ struct VideoFilmstripTrack: View {
                             .frame(width: 1.5, height: 52)
                         Image(systemName: ev.kind.icon)
                             .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(.white)
                             .padding(3)
                             .background(Circle().fill(ev.kind.color))
                             .shadow(radius: 2)
@@ -1130,7 +1130,7 @@ struct QuickInsertSFXPopover: View {
                             if it.id.hasPrefix("my:") {
                                 Text(it.pack)
                                     .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(Color(red: 0.35, green: 0.82, blue: 0.98))
+                                    .foregroundStyle(Color.cyan)
                             }
                         }
                         Text("\(it.category) · \(String(format: "%.1fs", it.duration))")

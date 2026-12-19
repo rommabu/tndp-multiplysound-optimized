@@ -35,7 +35,7 @@ struct InspectorView: View {
         HStack {
             Text(k).font(.system(size: 11, weight: .bold, design: .monospaced))
                 .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.1)))
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.1)))
                 .frame(width: 92, alignment: .leading)
             Text(d).font(.caption).foregroundStyle(.secondary)
         }

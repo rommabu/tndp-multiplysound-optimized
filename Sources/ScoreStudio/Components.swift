@@ -4,10 +4,11 @@ import AppKit
 // MARK: - Theme
 
 enum Theme {
-    static let accent = Color(red: 0.93, green: 0.74, blue: 0.42)      // warm gold
-    static let accent2 = Color(red: 0.55, green: 0.48, blue: 0.38)     // taupe (pack cover)
-    static let panel = Color.white.opacity(0.04)
-    static let panelStroke = Color.white.opacity(0.08)
+    // Native macOS look: follow the user's system accent colour and light/dark appearance.
+    static let accent = Color.accentColor
+    static let accent2 = Color(nsColor: .tertiaryLabelColor)
+    static let panel = Color(nsColor: .controlBackgroundColor)
+    static let panelStroke = Color(nsColor: .separatorColor)
 }
 
 // MARK: - Waveform
@@ -144,7 +145,7 @@ struct Pill: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)
-        .foregroundStyle(filled ? Color.black.opacity(0.85) : color)
+        .foregroundStyle(filled ? Color.white : color)
         .background(
             Capsule().fill(filled ? color : color.opacity(0.14))
         )
@@ -235,7 +236,7 @@ struct CircleOfFifthsView: View {
         let neighbor = isNeighbor(k)
         shape
             .fill(selected ? Theme.accent : neighbor ? Theme.accent.opacity(0.32) :
-                    (k.mode == .major ? Color.white.opacity(0.07) : Color.white.opacity(0.035)))
+                    (k.mode == .major ? Color.primary.opacity(0.07) : Color.primary.opacity(0.035)))
             .overlay(shape.stroke(Color.black.opacity(0.5), lineWidth: 1))
             .contentShape(shape)
             .onTapGesture { withAnimation(.snappy(duration: 0.2)) { key = k } }
@@ -247,7 +248,7 @@ struct CircleOfFifthsView: View {
         let r = self.size / 2 * radius
         return Text(text)
             .font(.system(size: size, weight: selected ? .heavy : .semibold, design: .rounded))
-            .foregroundStyle(selected ? Color.black : Color.primary)
+            .foregroundStyle(selected ? Color.white : Color.primary)
             .offset(x: CGFloat(cos(a)) * r, y: CGFloat(sin(a)) * r)
             .allowsHitTesting(false)
     }
@@ -301,7 +302,7 @@ struct PianoKeyboard: View {
             .overlay(alignment: .bottom) {
                 Text(PitchClass.name(pc))
                     .font(.system(size: black ? 8.5 : 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(isHi ? .black : black ? .white.opacity(0.85) : .black.opacity(0.7))
+                    .foregroundStyle(isHi ? .white : black ? .white.opacity(0.85) : .black.opacity(0.7))
                     .padding(.bottom, 4)
             }
             .contentShape(Rectangle())

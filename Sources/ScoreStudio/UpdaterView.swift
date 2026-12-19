@@ -6,8 +6,8 @@ struct UpdateSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showFeedConfig = false
 
-    private let accentGreen = Color(red: 0.22, green: 0.85, blue: 0.58)
-    private let accentCyan = Color(red: 0.35, green: 0.82, blue: 0.98)
+    private let accentGreen = Color.green
+    private let accentCyan = Color.cyan
 
     private var isBusyInstalling: Bool {
         switch updater.phase {
@@ -285,7 +285,7 @@ struct UpdateSheetView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(accentGreen)
-                .foregroundStyle(.black)
+                .foregroundStyle(.white)
                 .controlSize(.large)
             }
         }
