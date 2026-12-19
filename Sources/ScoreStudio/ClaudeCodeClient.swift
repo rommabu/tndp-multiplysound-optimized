@@ -134,6 +134,8 @@ struct ClaudeCodeClient {
                 if fm.isExecutableFile(atPath: p) { return URL(fileURLWithPath: p) }
             }
         }
+        // The copy of Claude Code bundled inside the Claude desktop app (still needs `claude` + /login once)
+        if let bundled = bundledDesktopCopy() { return bundled }
         // Last resort: ask the user's login shell (picks up custom PATH from .zprofile / .zshrc)
         if let out = try? runSync(URL(fileURLWithPath: "/bin/zsh"), ["-lic", "command -v claude"], timeout: 8) {
             let line = out.stdout.split(whereSeparator: \.isNewline).map(String.init)
@@ -141,6 +143,30 @@ struct ClaudeCodeClient {
             if !line.isEmpty, fm.isExecutableFile(atPath: line) { return URL(fileURLWithPath: line) }
         }
         return nil
+    }
+
+    /// ~/Library/Application Support/Claude/claude-code*/…/claude.app/Contents/MacOS/claude (newest first).
+    static func bundledDesktopCopy() -> URL? {
+        let fm = FileManager.default
+        let base = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude")
+        guard let tops = try? fm.contentsOfDirectory(atPath: base.path) else { return nil }
+        var found: [(URL, Date)] = []
+        for top in tops where top.hasPrefix("claude-code") {
+            let root = base.appendingPathComponent(top)
+            guard let e = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey],
+                                        options: [.skipsHiddenFiles]) else { continue }
+            while let u = e.nextObject() as? URL {
+                if e.level > 4 { e.skipDescendants(); continue }
+                guard u.lastPathComponent == "claude.app" else { continue }
+                e.skipDescendants()
+                let bin = u.appendingPathComponent("Contents/MacOS/claude")
+                if fm.isExecutableFile(atPath: bin.path) {
+                    let d = (try? bin.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    found.append((bin, d))
+                }
+            }
+        }
+        return found.max { $0.1 < $1.1 }?.0
     }
 
     // MARK: Environment

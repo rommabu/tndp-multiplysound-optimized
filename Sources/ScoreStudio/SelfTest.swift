@@ -13,7 +13,7 @@ enum SelfTest {
             let sem = DispatchSemaphore(value: 0)
             Task {
                 do {
-                    guard let exe = ClaudeCodeClient.locate() else { throw ClaudeCodeError.notInstalled }
+                    guard let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") else { throw ClaudeCodeError.notInstalled }
                     let client = ClaudeCodeClient(executable: exe, model: model)
                     print("claude cli: \(exe.path) · \(try await client.version())")
                     let personal = LibraryScanner.scanPersonal(root: sfxRoot)
