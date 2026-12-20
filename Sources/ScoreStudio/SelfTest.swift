@@ -88,6 +88,38 @@ enum SelfTest {
             sem.wait()
             exit(0)
         }
+        // `ScoreStudio --explain-test <video> <sfxDir>`: offline Video SFX, then the "why" of every layer.
+        if let i = args.firstIndex(of: "--explain-test"), i + 2 < args.count {
+            let videoURL = URL(fileURLWithPath: args[i + 1])
+            let sfxRoot = URL(fileURLWithPath: args[i + 2])
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    let personal = LibraryScanner.scanPersonal(root: sfxRoot)
+                    let scanned = LibraryScanner.scan(root: sfxRoot)
+                    let items = scanned.contains(where: { $0.pack != sfxRoot.lastPathComponent }) ? scanned : (personal.isEmpty ? scanned : personal)
+                    let analysis = try await VideoAnalyzer.analyze(url: videoURL)
+                    let req = VideoSFXRequest(analysis: analysis, mode: .sfxAndAmbience, density: .balanced, hint: "", forcedKey: nil, preferAddedLibraries: true, seed: 7)
+                    let arr = VideoSFXComposer.composeOffline(req, items: items)
+                    let lanes = LaneExplainer.annotate(arr.lanes, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
+                    let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    print("items=\(items.count) lanes=\(lanes.count) key=\(arr.key.shortName)")
+                    for l in lanes {
+                        guard let w = l.why else { print("  (no why) \(l.itemID)"); continue }
+                        let anchor = w.anchorLabel.map { "\($0) @ \(String(format: "%.2f", w.anchorTime ?? 0)) (\(Int((w.anchorStrength ?? 0) * 100))%)" } ?? (w.isBed ? "bed" : "NO ANCHOR")
+                        print(String(format: "  %6.2fs  %-10@ %-34@ rank %d/%d  match=[%@]  anchor=%@  alts=%d", w.hitTime, w.role as NSString,
+                                     (byID[l.itemID]?.name ?? l.itemID) as NSString, w.rank, w.poolSize,
+                                     w.matchedTags.joined(separator: ",") as NSString, anchor as NSString, w.alternatives.count))
+                    }
+                } catch {
+                    print("explain-test error: \(error)")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--video-test"), i + 2 < args.count {
             let videoURL = URL(fileURLWithPath: args[i + 1])
             let sfxRoot = URL(fileURLWithPath: args[i + 2])

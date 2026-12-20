@@ -56,6 +56,7 @@ struct VideoStudioView: View {
     @State private var cursor: Double = 0
     @State private var showAISettings = false
     @State private var showQuickInsert = false
+    @State private var showExplain = false
     @State private var timelineViewportWidth: CGFloat = 820
     @State private var isDropTargeted = false
 
@@ -100,6 +101,9 @@ struct VideoStudioView: View {
         }
         .sheet(isPresented: $showAISettings) {
             AISettingsSheet().environmentObject(store)
+        }
+        .sheet(isPresented: $showExplain) {
+            AIExplainSheet().environmentObject(store).environmentObject(audio)
         }
         .onChange(of: store.videoAnalysis?.duration) { _, newDur in
             // Re-analysis after an edit keeps the zoom and playhead; only a newly opened video resets them.
@@ -685,6 +689,17 @@ struct VideoStudioView: View {
                     .environmentObject(store)
                     .environmentObject(audio)
             }
+
+            Button {
+                showExplain = true
+            } label: {
+                Label("Vì sao AI chọn?", systemImage: "questionmark.bubble")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.stack.isEmpty || store.videoAnalysis == nil)
+            .help("Xem từng lớp SFX/nhạc bám vào mốc nào trên video, khớp cảnh ra sao và đổi sang âm khác")
 
             Divider().frame(height: 18)
 

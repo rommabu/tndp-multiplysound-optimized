@@ -646,6 +646,38 @@ enum VideoSFXComposer {
 
     // MARK: - Offline Video SFX Sound Designer
 
+    static func isDarkVisual(_ a: VideoAnalysis) -> Bool {
+        a.shots.map(\.brightness).reduce(0, +) / Double(max(1, a.shots.count)) < 0.36
+            || a.dominantViTags.contains(where: { $0.contains("đêm") || $0.contains("tối") || $0.contains("sương") || $0.contains("lửa") })
+    }
+
+    static func isActionVisual(_ a: VideoAnalysis) -> Bool {
+        let avgMotion = a.shots.map(\.motion).reduce(0, +) / Double(max(1, a.shots.count))
+        return avgMotion > 0.38
+            || a.dominantViTags.contains(where: { $0.contains("xe") || $0.contains("hành động") || $0.contains("thể thao") || $0.contains("cháy") })
+    }
+
+    /// Sound tags the picture asks for at `time`: the whole video's mood plus the scene under it.
+    static func desiredTags(at time: Double, in a: VideoAnalysis) -> Set<String> {
+        var s = Set<String>()
+        if isDarkVisual(a) { s.formUnion(["dark", "eerie", "low", "tense"]) }
+        else { s.formUnion(["airy", "warm", "bright"]) }
+        if isActionVisual(a) { s.formUnion(["action", "impact", "epic", "swell"]) }
+        if let shot = a.shots.first(where: { time >= $0.start && time <= $0.end }) {
+            for vt in shot.viTags {
+                if vt.contains("đêm") || vt.contains("tối") { s.formUnion(["dark", "low"]) }
+                if vt.contains("rừng") || vt.contains("biển") || vt.contains("trời") || vt.contains("thiên nhiên") {
+                    s.formUnion(["nature", "airy", "calm"])
+                }
+                if vt.contains("xe") || vt.contains("hành động") || vt.contains("thể thao") {
+                    s.formUnion(["action", "pulse", "swell"])
+                }
+                if vt.contains("lửa") || vt.contains("cháy") { s.formUnion(["epic", "impact", "dark"]) }
+            }
+        }
+        return s
+    }
+
     static func composeOffline(_ req: VideoSFXRequest, items: [SoundItem]) -> Arrangement {
         var rng = SeededRNG(seed: req.seed)
         let a = req.analysis
@@ -676,23 +708,7 @@ enum VideoSFXComposer {
         }
 
         func DesiredTags(for time: Double) -> Set<String> {
-            var s = Set<String>()
-            if isDarkVisual { s.formUnion(["dark", "eerie", "low", "tense"]) }
-            else { s.formUnion(["airy", "warm", "bright"]) }
-            if isActionVisual { s.formUnion(["action", "impact", "epic", "swell"]) }
-            if let shot = a.shots.first(where: { time >= $0.start && time <= $0.end }) {
-                for vt in shot.viTags {
-                    if vt.contains("đêm") || vt.contains("tối") { s.formUnion(["dark", "low"]) }
-                    if vt.contains("rừng") || vt.contains("biển") || vt.contains("trời") || vt.contains("thiên nhiên") {
-                        s.formUnion(["nature", "airy", "calm"])
-                    }
-                    if vt.contains("xe") || vt.contains("hành động") || vt.contains("thể thao") {
-                        s.formUnion(["action", "pulse", "swell"])
-                    }
-                    if vt.contains("lửa") || vt.contains("cháy") { s.formUnion(["epic", "impact", "dark"]) }
-                }
-            }
-            return s
+            VideoSFXComposer.desiredTags(at: time, in: a)
         }
 
         func pickSound(roles: [SoundRole], at time: Double, maxDur: Double? = nil, allowReuse: Bool = true) -> SoundItem? {
