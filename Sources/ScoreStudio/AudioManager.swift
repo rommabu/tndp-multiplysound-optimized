@@ -309,13 +309,51 @@ final class AudioManager: ObservableObject {
 
     // MARK: Stack
 
+    /// Bumped on every play/stop so late async work (decoding, video seek) from an older request is dropped.
+    private var stackGeneration = 0
+    private var videoResyncInFlight = false
+
     func playStack(lanes: [MixLane], from: Double = 0, minDuration: Double = 0) {
         stopStack()
         guard !lanes.isEmpty || (hasVideoLoaded && minDuration > 0) else { return }
         ensureRunning()
+        let gen = stackGeneration
+        stackLanesCache = lanes
+        stackMinDuration = minDuration
+        stackFrom = from
+        stackTime = from
+        // Hold the clock until audio really starts (tick ignores times before stackStartHost).
+        stackStartHost = UInt64.max
+        stackLength = .infinity
+        isStackPlaying = true
+
+        // Decode uncached lanes off the main thread so the UI doesn't freeze on Play.
+        let missing = lanes.filter { bufferCache[$0.cacheKey] == nil }
+        if missing.isEmpty {
+            startStack(gen: gen)
+            return
+        }
+        Task {
+            let decoded = await Task.detached(priority: .userInitiated) {
+                missing.map { lane in BufferBox(key: lane.cacheKey, buffer: try? LaneRenderer.buffer(for: lane)) }
+            }.value
+            for d in decoded { if let b = d.buffer { storeBuffer(b, key: d.key) } }
+            guard gen == stackGeneration else { return }
+            startStack(gen: gen)
+        }
+    }
+
+    private struct BufferBox: @unchecked Sendable {
+        let key: String
+        let buffer: AVAudioPCMBuffer?
+    }
+
+    /// Schedules every lane, then starts audio and video on the same host-clock instant.
+    private func startStack(gen: Int) {
+        let from = stackFrom
         var length = 0.0
-        for lane in lanes {
-            guard let full = cachedBuffer(lane) else { continue }
+        for lane in stackLanesCache {
+            guard let full = bufferCache[lane.cacheKey] else { continue }
             let sr = full.format.sampleRate
             let dur = Double(full.frameLength) / sr
             length = max(length, lane.offset + dur)
@@ -334,25 +372,44 @@ final class AudioManager: ObservableObject {
             engine.connect(node, to: engine.mainMixerNode, format: b.format)
             node.volume = lane.volume
             node.scheduleBuffer(b, at: at, options: [], completionHandler: nil)
+            node.prepare(withFrameCount: AVAudioFrameCount(min(Double(b.frameLength), sr * 0.5)))
             stackNodes.append(node)
         }
-        stackLanesCache = lanes
-        stackMinDuration = minDuration
-        stackLength = max(length, minDuration)
-        stackFrom = from
-        let start = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.10)
-        let t = AVAudioTime(hostTime: start)
-        for n in stackNodes { n.play(at: t) }
-        stackStartHost = start
-        stackTime = from
-        isStackPlaying = true
+        let total = max(length, stackMinDuration)
 
-        if hasVideoLoaded && syncVideoWithStack {
-            videoPlayer.volume = videoMuted ? 0 : videoVolume
-            let cm = CMTime(seconds: max(0, from), preferredTimescale: 600)
-            videoPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.isStackPlaying else { return }
+        let fire: (UInt64) -> Void = { [weak self] host in
+            guard let self, gen == self.stackGeneration else { return }
+            let t = AVAudioTime(hostTime: host)
+            for n in self.stackNodes { n.play(at: t) }
+            self.stackStartHost = host
+            self.stackLength = total
+        }
+
+        guard hasVideoLoaded && syncVideoWithStack, let item = videoPlayer.currentItem else {
+            fire(mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
+            return
+        }
+
+        // Seek + preroll the video first, then start picture and sound together. Starting the
+        // video late and correcting it with exact seeks mid-playback is what made playback stutter.
+        videoPlayer.volume = videoMuted ? 0 : videoVolume
+        videoPlayer.automaticallyWaitsToMinimizeStalling = false
+        videoPlayer.pause()
+        let cm = CMTime(seconds: max(0, from), preferredTimescale: 600)
+        videoPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, gen == self.stackGeneration else { return }
+                if item.status == .readyToPlay {
+                    self.videoPlayer.preroll(atRate: 1) { _ in
+                        Task { @MainActor in
+                            guard gen == self.stackGeneration else { return }
+                            let host = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.12)
+                            fire(host)
+                            self.videoPlayer.setRate(1, time: cm, atHostTime: CMClockMakeHostTimeFromSystemUnits(host))
+                        }
+                    }
+                } else {
+                    fire(mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.08))
                     self.videoPlayer.play()
                 }
             }
@@ -361,17 +418,36 @@ final class AudioManager: ObservableObject {
 
     private var bufferCache: [String: AVAudioPCMBuffer] = [:]
     private var bufferCacheOrder: [String] = []
+    private var bufferCacheBytes = 0
+    /// Keep decoded lanes up to ~600 MB so replays and scrubbing don't decode again.
+    private let bufferCacheLimit = 600 * 1024 * 1024
 
-    private func cachedBuffer(_ lane: MixLane) -> AVAudioPCMBuffer? {
-        if let b = bufferCache[lane.cacheKey] { return b }
-        guard let b = try? LaneRenderer.buffer(for: lane) else { return nil }
-        bufferCache[lane.cacheKey] = b
-        bufferCacheOrder.append(lane.cacheKey)
-        if bufferCacheOrder.count > 24 { bufferCache.removeValue(forKey: bufferCacheOrder.removeFirst()) }
-        return b
+    private func bytes(_ b: AVAudioPCMBuffer) -> Int {
+        Int(b.frameLength) * Int(b.format.channelCount) * MemoryLayout<Float>.size
+    }
+
+    private func storeBuffer(_ b: AVAudioPCMBuffer, key: String) {
+        if let old = bufferCache[key] {
+            bufferCacheBytes -= bytes(old)
+            bufferCacheOrder.removeAll { $0 == key }
+        }
+        bufferCache[key] = b
+        bufferCacheOrder.append(key)
+        bufferCacheBytes += bytes(b)
+        // Never evict what the current stack needs
+        let needed = Set(stackLanesCache.map(\.cacheKey))
+        var i = 0
+        while bufferCacheBytes > bufferCacheLimit && i < bufferCacheOrder.count {
+            let k = bufferCacheOrder[i]
+            if needed.contains(k) || k == key { i += 1; continue }
+            if let ev = bufferCache.removeValue(forKey: k) { bufferCacheBytes -= bytes(ev) }
+            bufferCacheOrder.remove(at: i)
+        }
     }
 
     func stopStack() {
+        stackGeneration += 1
+        videoResyncInFlight = false
         for n in stackNodes {
             n.stop()
             engine.detach(n)
@@ -420,11 +496,24 @@ final class AudioManager: ObservableObject {
             if now > stackStartHost {
                 stackTime = stackFrom + AVAudioTime.seconds(forHostTime: now - stackStartHost)
             }
-            if hasVideoLoaded && syncVideoWithStack && videoPlayer.rate > 0 {
+            if hasVideoLoaded && syncVideoWithStack && videoPlayer.rate > 0 && !videoResyncInFlight
+                && stackStartHost != UInt64.max {
                 let vt = CMTimeGetSeconds(videoPlayer.currentTime())
-                if vt.isFinite && abs(vt - stackTime) > 0.22 && stackTime < stackLength - 0.15 {
-                    let cm = CMTime(seconds: max(0, stackTime), preferredTimescale: 600)
-                    videoPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                if vt.isFinite && abs(vt - stackTime) > 0.3 && stackTime < stackLength - 0.6 {
+                    // Re-align once: seek a little ahead, then resume exactly when the audio gets there.
+                    videoResyncInFlight = true
+                    let gen = stackGeneration
+                    let lead = 0.35
+                    let target = stackTime + lead
+                    let host = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: lead)
+                    let cm = CMTime(seconds: target, preferredTimescale: 600)
+                    videoPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                        Task { @MainActor in
+                            guard let self, gen == self.stackGeneration else { return }
+                            self.videoPlayer.setRate(1, time: cm, atHostTime: CMClockMakeHostTimeFromSystemUnits(host))
+                            self.videoResyncInFlight = false
+                        }
+                    }
                 }
             }
             if stackTime >= stackLength + 0.05 {

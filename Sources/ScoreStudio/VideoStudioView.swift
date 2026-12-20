@@ -48,7 +48,9 @@ struct VideoPlayerSurface: NSViewRepresentable {
 struct VideoStudioView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var audio: AudioManager
-    @EnvironmentObject var clock: PlaybackClock
+    // No PlaybackClock here on purpose: it ticks 30×/s during playback, and observing it would
+    // re-render this whole studio (timeline, waveforms, AI panel) every frame. Time-dependent
+    // bits are wrapped in `LiveTime`, which re-renders alone.
 
     @State private var pps: Double = 46
     @State private var cursor: Double = 0
@@ -64,8 +66,9 @@ struct VideoStudioView: View {
     private let headerW: CGFloat = 250
     private let videoCyan = Color.cyan
 
+    /// Current time for actions (not observed: read once when a button is pressed).
     private var activeTime: Double {
-        audio.isStackPlaying ? clock.stackTime : cursor
+        audio.isStackPlaying ? audio.clock.stackTime : cursor
     }
 
     private var videoDuration: Double {
@@ -236,23 +239,26 @@ struct VideoStudioView: View {
         VStack(spacing: 8) {
             ZStack {
                 VideoPlayerSurface(player: audio.videoPlayer)
-                if LibraryStore.suspendPersistence,
-                   let va = store.videoAnalysis,
-                   let nearest = va.filmstrip.min(by: { abs($0.time - activeTime) < abs($1.time - activeTime) }) {
-                    Image(nsImage: nearest.image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if LibraryStore.suspendPersistence, let va = store.videoAnalysis {
+                    LiveTime(cursor: cursor) { t in
+                        if let nearest = va.filmstrip.min(by: { abs($0.time - t) < abs($1.time - t) }) {
+                            Image(nsImage: nearest.image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.black)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
                 }
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
 
                 // HUD Overlays
+                LiveTime(cursor: cursor) { t in
                 VStack {
                     HStack(alignment: .top) {
-                        if let shotCaption = currentShotHUDText {
+                        if let shotCaption = currentShotHUDText(at: t) {
                             Text(shotCaption)
                                 .font(.system(size: 11, weight: .semibold))
                                 .padding(.horizontal, 8)
@@ -272,7 +278,7 @@ struct VideoStudioView: View {
                     }
                     Spacer()
                     HStack {
-                        if let nearEv = currentNearbyEvent {
+                        if let nearEv = currentNearbyEvent(at: t) {
                             HStack(spacing: 4) {
                                 Image(systemName: nearEv.kind.icon)
                                 Text(nearEv.kind.label)
@@ -284,7 +290,7 @@ struct VideoStudioView: View {
                             .foregroundStyle(.white)
                         }
                         Spacer()
-                        Text("\(formatTimePrecise(activeTime)) / \(formatTimePrecise(videoDuration))")
+                        Text("\(formatTimePrecise(t)) / \(formatTimePrecise(videoDuration))")
                             .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -293,6 +299,7 @@ struct VideoStudioView: View {
                     }
                 }
                 .padding(8)
+                }
                 .allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -370,9 +377,8 @@ struct VideoStudioView: View {
         }
     }
 
-    private var currentShotHUDText: String? {
+    private func currentShotHUDText(at t: Double) -> String? {
         guard let va = store.videoAnalysis else { return store.videoURL?.lastPathComponent }
-        let t = activeTime
         if let s = va.shots.first(where: { t >= $0.start && t <= $0.end }) {
             let tagStr = s.viTags.isEmpty ? "" : " · \(s.viTags.prefix(2).joined(separator: ", "))"
             return "Cảnh \(s.index)/\(va.shots.count)\(tagStr)"
@@ -380,9 +386,8 @@ struct VideoStudioView: View {
         return va.url.lastPathComponent
     }
 
-    private var currentNearbyEvent: VideoEvent? {
+    private func currentNearbyEvent(at t: Double) -> VideoEvent? {
         guard let va = store.videoAnalysis else { return nil }
-        let t = activeTime
         return va.events.first { abs($0.time - t) <= 0.22 }
     }
 
@@ -663,8 +668,10 @@ struct VideoStudioView: View {
             Button {
                 showQuickInsert.toggle()
             } label: {
-                Label("Thêm SFX tại \(formatTimePrecise(activeTime))", systemImage: "plus.circle.fill")
-                    .font(.caption.weight(.semibold))
+                LiveTime(cursor: cursor) { t in
+                    Label("Thêm SFX tại \(formatTimePrecise(t))", systemImage: "plus.circle.fill")
+                        .font(.caption.weight(.semibold))
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -1178,5 +1185,18 @@ struct QuickInsertSFXPopover: View {
         }
         .padding(12)
         .frame(width: 440, height: 390)
+    }
+}
+
+
+/// Re-renders only its own content when the playback clock ticks, so heavy parents don't redraw at 30 fps.
+struct LiveTime<Content: View>: View {
+    let cursor: Double
+    @ViewBuilder let content: (Double) -> Content
+    @EnvironmentObject var audio: AudioManager
+    @EnvironmentObject var clock: PlaybackClock
+
+    var body: some View {
+        content(audio.isStackPlaying ? clock.stackTime : cursor)
     }
 }

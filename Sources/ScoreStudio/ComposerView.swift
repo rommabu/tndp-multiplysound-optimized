@@ -186,7 +186,7 @@ struct ComposerView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 345)
+                    .frame(width: 410)
                     .onChange(of: store.aiEngine) { _, _ in inlineKeyDraft = "" }
                 }
                 Spacer()
@@ -229,6 +229,10 @@ struct ComposerView: View {
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.08)))
+            } else if store.aiEngine == .claude && (!store.hasClaudeCLI || !store.claudeReady) {
+                ClaudeSetupHint()
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
             } else if store.aiEngine == .gemini && !store.hasGeminiKey {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Chưa có Gemini API key – dán trực tiếp vào ô dưới (hoặc copy key rồi bấm Dán & Lưu):")
@@ -721,7 +725,7 @@ struct AISettingsForm: View {
         let oaModels = store.openAIModels.isEmpty ? OpenAIClient.defaultModels : store.openAIModels
         let oaGreen = Color.green
         let isV4OrFlash = store.deepSeekModel.lowercased().contains("flash") || store.deepSeekModel.lowercased().contains("v4")
-        let configuredCount = (store.hasOpenAIKey ? 1 : 0) + (store.hasDeepSeekKey ? 1 : 0) + (store.hasGeminiKey ? 1 : 0)
+        let configuredCount = (store.hasOpenAIKey ? 1 : 0) + (store.hasDeepSeekKey ? 1 : 0) + (store.hasGeminiKey ? 1 : 0) + (store.hasClaudeCLI ? 1 : 0)
         VStack(alignment: .leading, spacing: 12) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
@@ -735,12 +739,13 @@ struct AISettingsForm: View {
                             Text("Ưu tiên đầu tiên khi để Tự động:").font(.caption).foregroundStyle(.secondary)
                             Picker("", selection: $store.autoPrefer) {
                                 Text("ChatGPT").tag("openai")
+                                Text("Claude").tag("claude")
                                 Text("DeepSeek").tag("deepseek")
                                 Text("Gemini").tag("gemini")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 260)
+                            .frame(width: 330)
                         }
                     }
 
@@ -825,6 +830,8 @@ struct AISettingsForm: View {
                 }
                 .padding(6)
             }
+
+            ClaudeSettingsCard()
 
             // DeepSeek card
             GroupBox {
@@ -993,6 +1000,111 @@ struct ComposeProgressLabel: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
+        }
+    }
+}
+
+
+// MARK: - Claude (via the Claude Code CLI installed on this Mac)
+
+/// Short "how to get Claude working" box shown when Claude is picked but not usable yet.
+struct ClaudeSetupHint: View {
+    @EnvironmentObject var store: LibraryStore
+    @State private var checking = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(store.hasClaudeCLI
+                 ? "Claude Code chưa sẵn sàng – có thể chưa đăng nhập hoặc đã chạm giới hạn gói:"
+                 : "Chưa tìm thấy Claude Code trên máy – Claude dùng gói Claude Pro/Max qua Claude Code, không cần API key:")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.orange)
+            if let s = store.claudeStatus {
+                Text(s).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Text("1. Cài: mở Terminal, chạy  curl -fsSL https://claude.ai/install.sh | bash\n2. Đăng nhập: gõ  claude  rồi  /login  bằng tài khoản Claude Pro/Max\n3. Quay lại đây bấm Kiểm tra lại")
+                .font(.caption).textSelection(.enabled)
+            HStack {
+                Button(checking ? "Đang kiểm tra…" : "Kiểm tra lại") {
+                    checking = true
+                    Task { await store.verifyClaude(); checking = false }
+                }
+                .disabled(checking)
+                .controlSize(.small)
+                Link("Hướng dẫn cài Claude Code →", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                    .font(.caption)
+            }
+        }
+    }
+}
+
+struct ClaudeSettingsCard: View {
+    @EnvironmentObject var store: LibraryStore
+    @State private var showAdvanced = false
+    @State private var checking = false
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Claude (dùng Claude Code đã cài trên máy)", systemImage: "terminal.fill")
+                        .font(.headline)
+                        .foregroundStyle(Color.orange)
+                    Spacer()
+                    Link("Cài Claude Code →", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                        .font(.caption)
+                }
+
+                Text("Không cần API key: app gọi lệnh claude trên máy bạn, dùng tài khoản Claude Pro/Max bạn đã /login trong Claude Code. Mỗi lần ghép SFX sẽ tính vào hạn mức của gói đó. Hỗ trợ cả Soạn nhạc lẫn Claude Vision (xem khung hình video).")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack {
+                    if let s = store.claudeStatus {
+                        Text(s).font(.caption)
+                            .foregroundStyle(s.hasPrefix("✓") ? Color.green : (s.hasPrefix("⚠") || s.hasPrefix("✗")) ? Color.orange : .secondary)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button(checking ? "Đang kiểm tra…" : "Kiểm tra Claude Code") {
+                        checking = true
+                        Task { await store.verifyClaude(); checking = false }
+                    }
+                    .disabled(checking)
+                    .controlSize(.small)
+                }
+
+                Picker("Model Claude", selection: $store.claudeModel) {
+                    ForEach(Array(NSOrderedSet(array: ClaudeCodeClient.defaultModels + [store.claudeModel])).compactMap { $0 as? String }.filter { !$0.isEmpty }, id: \.self) { m in
+                        Text(ClaudeCodeClient.modelLabel(m)).tag(m)
+                    }
+                }
+                .frame(maxWidth: 510)
+
+                DisclosureGroup("Tuỳ chọn nâng cao (đường dẫn lệnh claude / model tuỳ chỉnh)", isExpanded: $showAdvanced) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Lệnh claude:").font(.caption).frame(width: 80, alignment: .leading)
+                            AppKitKeyField(placeholder: "Để trống = tự tìm (~/.local/bin, Homebrew, npm…)", text: $store.claudeCLIPath,
+                                           onSubmit: { Task { await store.detectClaude() } })
+                                .frame(height: 24)
+                            if !store.claudeCLIPath.isEmpty {
+                                Button("Tự tìm") { store.claudeCLIPath = ""; Task { await store.detectClaude() } }.controlSize(.small)
+                            }
+                        }
+                        HStack {
+                            Text("Tên model:").font(.caption).frame(width: 80, alignment: .leading)
+                            AppKitKeyField(placeholder: "sonnet", text: $store.claudeModel)
+                                .frame(height: 24)
+                        }
+                        Text("Gõ  which claude  trong Terminal để xem đường dẫn. Model có thể là sonnet, opus, haiku hoặc tên đầy đủ (vd claude-sonnet-4-5).")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption)
+            }
+            .padding(6)
         }
     }
 }

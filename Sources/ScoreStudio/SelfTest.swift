@@ -5,6 +5,40 @@ enum SelfTest {
     static func runIfRequested() {
         let args = CommandLine.arguments
         if args.contains("--snapshot") { LibraryStore.suspendPersistence = true }
+        // `ScoreStudio --claude-test <video> <sfxDir> [model]`: Video AI SFX through the local Claude Code CLI
+        if let i = args.firstIndex(of: "--claude-test"), i + 2 < args.count {
+            let videoURL = URL(fileURLWithPath: args[i + 1])
+            let sfxRoot = URL(fileURLWithPath: args[i + 2])
+            let model = (i + 3 < args.count) ? args[i + 3] : "sonnet"
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    guard let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") else { throw ClaudeCodeError.notInstalled }
+                    let client = ClaudeCodeClient(executable: exe, model: model)
+                    print("claude cli: \(exe.path) · \(try await client.version())")
+                    let personal = LibraryScanner.scanPersonal(root: sfxRoot)
+                    let scanned = LibraryScanner.scan(root: sfxRoot)
+                    let items = scanned.contains(where: { $0.pack != sfxRoot.lastPathComponent }) ? scanned : (personal.isEmpty ? scanned : personal)
+                    print("library items: \(items.count)")
+                    let analysis = try await VideoAnalyzer.analyze(url: videoURL)
+                    print("video analyzed: dur=\(String(format: "%.2f", analysis.duration))s shots=\(analysis.shots.count) keyframes=\(analysis.shots.filter { $0.jpegData != nil }.count)")
+                    let req = VideoSFXRequest(analysis: analysis, mode: .sfxAndAmbience, density: .balanced, hint: "", forcedKey: nil, preferAddedLibraries: true, seed: 42)
+                    let t0 = Date()
+                    let arr = try await VideoSFXComposer.composeWithClaude(req, items: items, client: client)
+                    print(String(format: "claude composed in %.1fs: ", Date().timeIntervalSince(t0)) + "\(arr.engine) | \(arr.title) | lanes=\(arr.lanes.count) | tokens=\(arr.tokenUsage.map { "\($0.prompt)/\($0.output)" } ?? "?")")
+                    print("summary: \(arr.summary)")
+                    for l in arr.lanes.prefix(30) {
+                        print(String(format: "  %6.2fs  vol %.2f  ", l.offset, l.volume) + (l.note ?? ""))
+                    }
+                } catch {
+                    print("claude-test error: \(ClaudeCodeError.describe(error))")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--video-test"), i + 2 < args.count {
             let videoURL = URL(fileURLWithPath: args[i + 1])
             let sfxRoot = URL(fileURLWithPath: args[i + 2])
