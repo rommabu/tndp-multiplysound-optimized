@@ -325,6 +325,7 @@ enum AIEditPlanner {
         for f in footage {
             guard let a = f.analysis else { continue }
             for s in a.shots where s.end - s.start >= 0.5 {
+                if dropQuiet && !a.hasAudio { continue }
                 if dropQuiet && a.hasAudio {
                     let curve = Array(loudnessCurve(a))
                     let lo = Int(s.start / 0.5), hi = min(curve.count, max(lo + 1, Int(s.end / 0.5)))
@@ -350,14 +351,15 @@ enum AIEditPlanner {
             chosen.append((c, st, st + len))
             acc += len
         }
-        if wantsAction == false { chosen.sort { $0.0.order < $1.0.order } }
+        // Shots are chosen by strength but always played in story order.
+        chosen.sort { $0.0.order < $1.0.order }
         let clips = chosen.map { c, st, en in
             AIEditPlan.PlannedClip(footageID: c.f.id,
                                    clip: VideoClip(url: c.f.url, sourceStart: st, sourceEnd: en, sourceDuration: c.f.duration),
                                    reason: wantsAction ? "Cảnh chuyển động \(Int(c.s.motion * 100))%" : "Cảnh \(c.s.index) theo thứ tự quay")
         }
         let reply = "Dựng bằng luật offline: \(clips.count) đoạn, tổng \(formatTimePrecise(acc))"
-            + (wantsAction ? ", ưu tiên cảnh nhiều chuyển động." : ", giữ thứ tự quay.")
+            + (wantsAction ? ", chọn cảnh nhiều chuyển động, giữ thứ tự quay." : ", giữ thứ tự quay.")
             + (dropQuiet ? " Đã bỏ các cảnh im lặng." : "")
         return AIEditPlan(reply: reply, clips: clips)
     }
