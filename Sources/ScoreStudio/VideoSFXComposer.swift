@@ -972,8 +972,23 @@ enum VideoExporter {
         to outputURL: URL,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
+        try await export(videoAsset: AVURLAsset(url: videoURL), videoComposition: nil, lanes: lanes,
+                         originalVideoVolume: originalVideoVolume, muteOriginalVideo: muteOriginalVideo,
+                         to: outputURL, progress: progress)
+    }
+
+    /// Exports a timeline: a single file, or the composition of several clips with the
+    /// `videoComposition` that places them in one frame.
+    static func export(
+        videoAsset: AVAsset,
+        videoComposition: AVVideoComposition?,
+        lanes: [MixLane],
+        originalVideoVolume: Float,
+        muteOriginalVideo: Bool,
+        to outputURL: URL,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
         progress?(0.05)
-        let videoAsset = AVURLAsset(url: videoURL)
         let videoDurationCM = try await videoAsset.load(.duration)
         let srcVideoTracks = try await videoAsset.loadTracks(withMediaType: .video)
         guard let srcVideoTrack = srcVideoTracks.first else { throw ExportError.noVideoTrack }
@@ -996,25 +1011,40 @@ enum VideoExporter {
         }
 
         // 2. Build AVMutableComposition combining video + original audio + rendered SFX mix
-        let comp = AVMutableComposition()
         let fullRange = CMTimeRange(start: .zero, duration: videoDurationCM)
-
-        if let compVideo = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try compVideo.insertTimeRange(fullRange, of: srcVideoTrack, at: .zero)
-            compVideo.preferredTransform = prefTransform
-        }
-
+        let keepOriginalAudio = !muteOriginalVideo && originalVideoVolume > 0.005
         var audioParams: [AVMutableAudioMixInputParameters] = []
+        let comp: AVMutableComposition
 
-        // Original video audio track (if unmuted)
-        if !muteOriginalVideo && originalVideoVolume > 0.005 {
-            let origAudioTracks = (try? await videoAsset.loadTracks(withMediaType: .audio)) ?? []
-            for srcAudio in origAudioTracks {
-                if let compOrigAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                    try? compOrigAudio.insertTimeRange(fullRange, of: srcAudio, at: .zero)
-                    let param = AVMutableAudioMixInputParameters(track: compOrigAudio)
+        if let timeline = videoAsset as? AVComposition {
+            // A multi-clip timeline: copy it as is, so the track ids its videoComposition names still match.
+            comp = timeline.mutableCopy() as! AVMutableComposition
+            for t in comp.tracks(withMediaType: .audio) {
+                if keepOriginalAudio {
+                    let param = AVMutableAudioMixInputParameters(track: t)
                     param.setVolume(min(1.0, originalVideoVolume), at: .zero)
                     audioParams.append(param)
+                } else {
+                    comp.removeTrack(t)
+                }
+            }
+        } else {
+            comp = AVMutableComposition()
+            if let compVideo = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                try compVideo.insertTimeRange(fullRange, of: srcVideoTrack, at: .zero)
+                compVideo.preferredTransform = prefTransform
+            }
+
+            // Original video audio track (if unmuted)
+            if keepOriginalAudio {
+                let origAudioTracks = (try? await videoAsset.loadTracks(withMediaType: .audio)) ?? []
+                for srcAudio in origAudioTracks {
+                    if let compOrigAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                        try? compOrigAudio.insertTimeRange(fullRange, of: srcAudio, at: .zero)
+                        let param = AVMutableAudioMixInputParameters(track: compOrigAudio)
+                        param.setVolume(min(1.0, originalVideoVolume), at: .zero)
+                        audioParams.append(param)
+                    }
                 }
             }
         }
@@ -1052,6 +1082,7 @@ enum VideoExporter {
         }
         session.outputURL = outputURL
         session.shouldOptimizeForNetworkUse = true
+        if let vc = videoComposition { session.videoComposition = vc }
         if !audioParams.isEmpty {
             let mix = AVMutableAudioMix()
             mix.inputParameters = audioParams

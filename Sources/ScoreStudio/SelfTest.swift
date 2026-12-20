@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// Command-line diagnostics: `ScoreStudio --scan <dir>` / `--detect <file>` / `--render <dir> <out.wav>`
 enum SelfTest {
@@ -32,6 +33,54 @@ enum SelfTest {
                     }
                 } catch {
                     print("claude-test error: \(ClaudeCodeError.describe(error))")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
+        // `ScoreStudio --timeline-test <out.mp4> <video> [video…]`: multi-clip timeline (split, trim,
+        // reorder, mixed files) → composition → analysis → export.
+        if let i = args.firstIndex(of: "--timeline-test"), i + 2 < args.count {
+            let outURL = URL(fileURLWithPath: args[i + 1])
+            let inputs = args[(i + 2)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    var clips: [VideoClip] = []
+                    for u in inputs { clips.append(try await VideoTimelineBuilder.makeClip(url: u)) }
+                    // Split the first clip in half, trim 20% off the second half's tail, put it first.
+                    let c = clips[0]
+                    var a = c; a.sourceEnd = c.sourceStart + c.length / 2
+                    var b = c; b.id = UUID(); b.sourceStart = a.sourceEnd; b.sourceEnd = c.sourceEnd - c.length * 0.1
+                    clips.replaceSubrange(0...0, with: [b, a])
+                    for (k, cl) in clips.enumerated() {
+                        print(String(format: "  clip %d  %@  %.2f→%.2f (%.2fs)", k, cl.name as NSString, cl.sourceStart, cl.sourceEnd, cl.length))
+                    }
+                    let expected = clips.totalDuration
+                    let built = try await VideoTimelineBuilder.build(clips)
+                    let compDur = CMTimeGetSeconds(try await built.asset.load(.duration))
+                    print(String(format: "timeline: expected %.2fs, composition %.2fs, render %.0fx%.0f @ %.1ffps", expected, compDur, built.renderSize.width, built.renderSize.height, built.fps))
+                    // Remap check: a layer at 1s into clip a must follow it.
+                    let probe = clips.startTimes[1] + 1
+                    if let loc = clips.sourceLocation(at: probe) {
+                        print(String(format: "remap: timeline %.2fs = %@ @ %.2fs", probe, loc.clip.name as NSString, loc.sourceTime))
+                    }
+                    let analysis = try await VideoAnalyzer.analyze(asset: built.asset, url: inputs[0], videoComposition: built.smallVideoComposition(), displaySize: built.renderSize)
+                    print(String(format: "analysis: dur=%.2fs %dx%d shots=%d events=%d filmstrip=%d audio=%@", analysis.duration, analysis.width, analysis.height, analysis.shots.count, analysis.events.count, analysis.filmstrip.count, analysis.hasAudio ? "yes" : "no"))
+                    try await VideoExporter.export(videoAsset: built.asset, videoComposition: built.videoComposition, lanes: [], originalVideoVolume: 0.8, muteOriginalVideo: false, to: outURL)
+                    let outDur = CMTimeGetSeconds(try await AVURLAsset(url: outURL).load(.duration))
+                    print(String(format: "exported %@ (%.2fs)", outURL.path as NSString, outDur))
+                    let fcp = FCPXMLExporter.build(projectName: "timeline test", clips: [], bpm: 120, video: FCPXMLExporter.VideoSpine(
+                        segments: clips.map { .init(url: $0.url, sourceStart: $0.sourceStart, length: $0.length, sourceDuration: $0.sourceDuration) },
+                        width: analysis.width, height: analysis.height, fps: analysis.fps, hasAudio: analysis.hasAudio, volume: 1))
+                    let xmlURL = outURL.deletingPathExtension().appendingPathExtension("fcpxml")
+                    try fcp.write(to: xmlURL, atomically: true, encoding: .utf8)
+                    _ = try XMLDocument(contentsOf: xmlURL, options: [])
+                    print("fcpxml ok -> \(xmlURL.path)")
+                } catch {
+                    print("timeline-test error: \(error)")
                     exit(1)
                 }
                 sem.signal()

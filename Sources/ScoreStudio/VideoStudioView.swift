@@ -61,6 +61,7 @@ struct VideoStudioView: View {
 
     private let rulerH: CGFloat = 26
     private let filmstripH: CGFloat = 56
+    private let clipTrackH: CGFloat = 34
     private let origAudioH: CGFloat = 44
     private let laneH: CGFloat = 66
     private let headerW: CGFloat = 250
@@ -72,7 +73,8 @@ struct VideoStudioView: View {
     }
 
     private var videoDuration: Double {
-        store.videoAnalysis?.duration ?? max(store.stackLength, 15)
+        let d = store.timelineDuration
+        return d > 0 ? d : max(store.stackLength, 15)
     }
 
     private var contentWidth: CGFloat {
@@ -100,7 +102,8 @@ struct VideoStudioView: View {
             AISettingsSheet().environmentObject(store)
         }
         .onChange(of: store.videoAnalysis?.duration) { _, newDur in
-            if let d = newDur, d > 1 {
+            // Re-analysis after an edit keeps the zoom and playhead; only a newly opened video resets them.
+            if let d = newDur, d > 1, store.videoTimelineUndo.isEmpty {
                 fitZoom(for: d)
                 cursor = 0
             }
@@ -194,11 +197,10 @@ struct VideoStudioView: View {
                 }
                 .frame(maxWidth: 920, maxHeight: 380)
                 .dropDestination(for: URL.self) { urls, _ in
-                    if let vid = urls.first(where: { LibraryStore.isVideoFile($0) }) {
-                        store.loadVideo(vid, switchToStudio: true)
-                        return true
-                    }
-                    return false
+                    let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                    guard !vids.isEmpty else { return false }
+                    store.addVideoClips(vids)
+                    return true
                 } isTargeted: { targeted in
                     isDropTargeted = targeted
                 }
@@ -304,11 +306,10 @@ struct VideoStudioView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .dropDestination(for: URL.self) { urls, _ in
-                if let vid = urls.first(where: { LibraryStore.isVideoFile($0) }) {
-                    store.loadVideo(vid, switchToStudio: true)
-                    return true
-                }
-                return false
+                let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                guard !vids.isEmpty else { return false }
+                store.addVideoClips(vids)
+                return true
             }
 
             // Transport & Video Audio Controls
@@ -364,9 +365,13 @@ struct VideoStudioView: View {
 
                 Spacer(minLength: 4)
 
+                Button { store.openAddVideoClipsPanel() } label: { Label("Thêm clip", systemImage: "plus.rectangle.on.rectangle") }
+                    .controlSize(.small)
+                    .help("Nối thêm video vào cuối timeline")
+
                 Button("Đổi…") { store.openVideoPanel() }
                     .controlSize(.small)
-                    .help("Chọn file video khác")
+                    .help("Mở video khác (bắt đầu timeline mới)")
 
                 Button {
                     store.clearVideo()
@@ -765,6 +770,45 @@ struct VideoStudioView: View {
         .background(Color.black.opacity(0.24))
     }
 
+    // MARK: - Clip editing (split / delete / undo)
+
+    private var clipTrackHeader: some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(Color.blue).frame(width: 4, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Clip video").font(.system(size: 11.5, weight: .semibold))
+                Text("\(store.videoClips.count) clip · \(formatTimePrecise(store.timelineDuration))")
+                    .font(.system(size: 9.5)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 2)
+            Group {
+                Button { store.openAddVideoClipsPanel() } label: { Image(systemName: "plus") }
+                    .help("Thêm clip vào cuối timeline")
+                Button { store.splitVideoClip(at: activeTime) } label: { Image(systemName: "scissors") }
+                    .keyboardShortcut("b", modifiers: [.command])
+                    .help("Tách clip tại đầu phát (⌘B)")
+                Button {
+                    if let id = store.selectedVideoClipID { store.deleteVideoClip(id) }
+                } label: { Image(systemName: "trash") }
+                    .keyboardShortcut(.delete, modifiers: [.command])
+                    .disabled(store.selectedVideoClipID == nil || store.videoClips.count < 2)
+                    .help("Xoá clip đang chọn, phần sau tự dồn lại (⌘⌫)")
+                Button {
+                    if let id = store.selectedVideoClipID { store.duplicateVideoClip(id) }
+                } label: { Image(systemName: "plus.square.on.square") }
+                    .disabled(store.selectedVideoClipID == nil)
+                    .help("Nhân bản clip đang chọn")
+                Button { store.undoVideoTimelineEdit() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(store.videoTimelineUndo.isEmpty)
+                    .help("Hoàn tác thao tác dựng gần nhất (⌥⌘Z)")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .font(.system(size: 11))
+        }
+    }
+
     private var synchronizedTimelineTracks: some View {
         GeometryReader { outerGeo in
             ScrollView(.vertical) {
@@ -782,6 +826,11 @@ struct VideoStudioView: View {
                         .frame(height: rulerH)
 
                         if store.videoURL != nil {
+                            clipTrackHeader
+                                .padding(.horizontal, 8)
+                                .frame(height: clipTrackH)
+                            Divider().opacity(0.35)
+
                             // Filmstrip track header
                             HStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 2).fill(videoCyan).frame(width: 4, height: 38)
@@ -869,6 +918,19 @@ struct VideoStudioView: View {
 
                                 // 2. Video Filmstrip + Detected Event Pins
                                 if store.videoURL != nil {
+                                    VideoClipTrack(
+                                        clips: store.videoClips,
+                                        selectedID: store.selectedVideoClipID,
+                                        pps: pps,
+                                        width: contentWidth,
+                                        onSelect: { store.selectedVideoClipID = $0 },
+                                        onSeek: { t in scrub(to: t) },
+                                        onTrim: { id, s, e in store.trimVideoClip(id, sourceStart: s, sourceEnd: e) },
+                                        onMove: { id, pos in store.moveVideoClip(id, to: pos) }
+                                    )
+                                    .frame(width: contentWidth, height: clipTrackH)
+                                    Divider().opacity(0.35)
+
                                     VideoFilmstripTrack(
                                         analysis: store.videoAnalysis,
                                         duration: videoDuration,
@@ -925,11 +987,18 @@ struct VideoStudioView: View {
                         .frame(width: contentWidth, alignment: .topLeading)
                         .dropDestination(for: URL.self) { urls, loc in
                             var ok = false
+                            let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                            if !vids.isEmpty {
+                                // Dropped video goes in at the clip boundary nearest the drop point.
+                                let t = max(0, Double(loc.x) / pps)
+                                let starts = store.videoClips.startTimes
+                                let ends = zip(starts, store.videoClips).map { $0 + $1.length }
+                                let edges = [0.0] + ends
+                                let at = edges.indices.min(by: { abs(edges[$0] - t) < abs(edges[$1] - t) }) ?? store.videoClips.count
+                                store.addVideoClips(vids, at: at)
+                                return true
+                            }
                             for u in urls {
-                                if LibraryStore.isVideoFile(u) {
-                                    store.loadVideo(u, switchToStudio: true)
-                                    return true
-                                }
                                 if let (it, r) = store.item(forURL: u) {
                                     var off = max(0, Double(loc.x) / pps)
                                     if store.snapToVideoCuts, let va = store.videoAnalysis {
