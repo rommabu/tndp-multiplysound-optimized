@@ -92,7 +92,9 @@ enum LaneExplainer {
                         key: MusicalKey, engine: String, preferUser: Bool) -> LaneWhy {
         let role = SoundRole.of(item)
         let t = keyPoint(of: lane, item: item)
-        let anchor: VideoEvent? = role.isBed ? nil : a.events
+        // A long texture is a bed too (ambience under the whole scene), not an accent on a moment.
+        let isBed = role.isBed || (role == .texture && lane.effectiveLength(fileDuration: item.duration) >= 4)
+        let anchor: VideoEvent? = isBed ? nil : a.events
             .filter { abs($0.time - t) <= anchorTolerance }
             .min(by: { abs($0.time - t) < abs($1.time - t) })
         let shot = a.shots.first(where: { t >= $0.start && t <= $0.end })
@@ -111,7 +113,7 @@ enum LaneExplainer {
         return LaneWhy(
             engine: engine,
             role: role.viLabel,
-            isBed: role.isBed,
+            isBed: isBed,
             hitTime: t,
             anchorKind: anchor?.kind.rawValue,
             anchorTime: anchor?.time,
@@ -281,7 +283,8 @@ struct AIExplainSheet: View {
                         if let label = w.anchorLabel {
                             Text("bám \(label)").font(.system(size: 9.5)).foregroundStyle(.secondary)
                         } else {
-                            Text("không bám mốc").font(.system(size: 9.5)).foregroundStyle(.orange)
+                            Text(w.isBed ? "nền xuyên suốt" : "không bám mốc").font(.system(size: 9.5))
+                                .foregroundStyle(w.isBed ? Color.secondary : Color.orange)
                         }
                     }
                 }
@@ -317,7 +320,10 @@ struct AIExplainSheet: View {
                     section("Mốc trên video") {
                         if let label = w.anchorLabel, let at = w.anchorTime {
                             Text("\(label) tại \(formatTimePrecise(at)), độ mạnh \(Int(((w.anchorStrength ?? 0) * 100).rounded()))%. "
-                                 + "Điểm nhấn của âm rơi vào \(formatTimePrecise(w.hitTime)), lệch \(String(format: "%.2f", abs(w.hitTime - at)))s.")
+                                 + "Điểm nhấn của âm rơi vào \(formatTimePrecise(w.hitTime)), "
+                                 + (abs(w.hitTime - at) < 0.05 ? "đúng khung hình."
+                                    : (w.hitTime < at ? "sớm \(String(format: "%.2f", at - w.hitTime))s để dẫn vào mốc."
+                                       : "trễ \(String(format: "%.2f", w.hitTime - at))s sau mốc.")))
                             if let d = w.anchorDetail, !d.isEmpty { Text(d).foregroundStyle(.secondary) }
                         } else {
                             Text("Không có mốc nào trong ±\(String(format: "%.1f", LaneExplainer.anchorTolerance))s quanh \(formatTimePrecise(w.hitTime)). "

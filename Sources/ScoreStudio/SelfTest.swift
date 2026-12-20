@@ -120,6 +120,41 @@ enum SelfTest {
             sem.wait()
             exit(0)
         }
+        // `ScoreStudio --aiedit-test "<command>" <video> [video…]`: AI Edit plan (Claude if installed, else offline).
+        if let i = args.firstIndex(of: "--aiedit-test"), i + 2 < args.count {
+            let command = args[i + 1]
+            let urls = args[(i + 2)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    var footage: [Footage] = []
+                    for (k, u) in urls.enumerated() {
+                        let a = try await VideoAnalyzer.analyze(url: u)
+                        footage.append(Footage(id: "F\(k + 1)", url: u, duration: a.duration, analysis: a, status: "ok"))
+                        print(String(format: "F%d %@ %.2fs shots=%d", k + 1, u.lastPathComponent as NSString, a.duration, a.shots.count))
+                        print("   loudness: " + AIEditPlanner.loudnessCurve(a))
+                    }
+                    let off = AIEditPlanner.planOffline(command: command, footage: footage)
+                    print("offline: \(off.reply)")
+                    for c in off.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                    if let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") {
+                        let t0 = Date()
+                        let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [],
+                                                                          client: ClaudeCodeClient(executable: exe, model: "sonnet"))
+                        print(String(format: "claude (%.1fs): ", Date().timeIntervalSince(t0)) + plan.reply)
+                        for c in plan.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                    } else {
+                        print("claude: not installed, skipped")
+                    }
+                } catch {
+                    print("aiedit-test error: \(error)")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
         if let i = args.firstIndex(of: "--video-test"), i + 2 < args.count {
             let videoURL = URL(fileURLWithPath: args[i + 1])
             let sfxRoot = URL(fileURLWithPath: args[i + 2])

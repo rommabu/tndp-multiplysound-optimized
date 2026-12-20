@@ -4,7 +4,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SidebarSelection: Hashable {
-    case all, favorites, recents, stack, composer, videoSFX
+    case all, favorites, recents, stack, composer, videoSFX, aiEdit
     case category(String)
 }
 
@@ -392,7 +392,7 @@ final class LibraryStore: ObservableObject {
     var filteredItems: [SoundItem] {
         var base: [SoundItem]
         switch selection {
-        case .all, .stack, .composer, .videoSFX: base = items
+        case .all, .stack, .composer, .videoSFX, .aiEdit: base = items
         case .favorites: base = items.filter { favorites.contains($0.id) }
         case .recents: base = recents.compactMap { itemIndex[$0] }
         case .category(let c): base = items.filter { $0.categoryID == c }
@@ -423,6 +423,7 @@ final class LibraryStore: ObservableObject {
         case .stack: return "Stack"
         case .composer: return "AI Soạn nhạc"
         case .videoSFX: return "Video AI SFX"
+        case .aiEdit: return "AI Edit"
         case .category(let c): return categories.first { $0.id == c }?.name ?? "Danh mục"
         }
     }
@@ -1183,7 +1184,7 @@ final class LibraryStore: ObservableObject {
 
     func playStack(from: Double = 0) {
         audio.stopPreview()
-        let syncVid = (selection == .videoSFX) || (selection == .stack && videoURL != nil)
+        let syncVid = (selection == .videoSFX || selection == .aiEdit) || (selection == .stack && videoURL != nil)
         audio.syncVideoWithStack = syncVid
         let minDur = syncVid ? timelineDuration : 0
         audio.playStack(lanes: stackMixLanes(), from: from, minDuration: minDur)
@@ -1372,6 +1373,25 @@ final class LibraryStore: ObservableObject {
         selectedVideoClipID = copy.id
     }
 
+    /// Replaces the whole timeline (AI Edit). Works on an empty studio too.
+    func replaceVideoTimeline(_ next: [VideoClip], toast: String?) {
+        guard !next.isEmpty else { return }
+        if videoClips.isEmpty {
+            videoAnalyzeTask?.cancel()
+            timelineBuildTask?.cancel()
+            audio.stopStack()
+            videoURL = next[0].url
+            videoAnalysis = nil
+            videoError = nil
+            videoTimelineUndo.append(([], stack))
+            videoClips = next
+            rebuildVideoTimeline(at: 0, analyzeAfter: 0)
+            if let t = toast { showToast(t) }
+        } else {
+            applyVideoTimelineEdit(next, toast: toast)
+        }
+    }
+
     /// Sets the played range of a clip, in source seconds.
     func trimVideoClip(_ id: UUID, sourceStart: Double, sourceEnd: Double) {
         guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
@@ -1400,6 +1420,14 @@ final class LibraryStore: ObservableObject {
     func undoVideoTimelineEdit() {
         guard let last = videoTimelineUndo.popLast() else { return }
         audio.stopStack()
+        if last.clips.isEmpty {
+            let keepUndo = videoTimelineUndo
+            clearVideo()
+            videoTimelineUndo = keepUndo
+            stack = last.stack
+            showToast("Đã hoàn tác: timeline trống")
+            return
+        }
         videoClips = last.clips
         stack = last.stack
         if let sel = selectedVideoClipID, !videoClips.contains(where: { $0.id == sel }) { selectedVideoClipID = nil }
