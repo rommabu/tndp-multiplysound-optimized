@@ -4,9 +4,7 @@ import AppKit
 /// AI Edit: footage bin on the left, picture and timeline in the middle, chat with the AI editor on the right.
 struct AIEditView: View {
     @EnvironmentObject var store: LibraryStore
-    @EnvironmentObject var audio: AudioManager
     @StateObject private var session = AIEditSession.shared
-    @State private var cursor: Double = 0
     @State private var binTargeted = false
 
     var body: some View {
@@ -22,6 +20,7 @@ struct AIEditView: View {
             chat
                 .frame(minWidth: 300, idealWidth: 360, maxWidth: 520)
         }
+        .onDisappear { session.player.pause() }
     }
 
     // MARK: Footage bin
@@ -81,12 +80,12 @@ struct AIEditView: View {
             Spacer(minLength: 0)
         }
         .contextMenu {
-            Button("Nối cả file vào cuối timeline") { store.addVideoClips([f.url]) }
+            Button("Nối cả file vào cuối timeline") { session.appendFootage(f) }
             Button("Hiện trong Finder") { NSWorkspace.shared.activateFileViewerSelecting([f.url]) }
             Divider()
             Button("Bỏ khỏi danh sách", role: .destructive) { session.removeFootage(f.id) }
         }
-        .onTapGesture(count: 2) { store.addVideoClips([f.url]) }
+        .onTapGesture(count: 2) { session.appendFootage(f) }
         .help("Bấm đúp để nối cả file vào cuối timeline")
     }
 
@@ -95,8 +94,8 @@ struct AIEditView: View {
     private var monitor: some View {
         VStack(spacing: 8) {
             ZStack {
-                VideoPlayerSurface(player: audio.videoPlayer)
-                if store.videoClips.isEmpty {
+                VideoPlayerSurface(player: session.player)
+                if session.clips.isEmpty {
                     Text("Ra lệnh cho AI ở khung chat bên phải để dựng timeline")
                         .foregroundStyle(.secondary)
                 }
@@ -105,33 +104,30 @@ struct AIEditView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 8) {
-                Button {
-                    if audio.isStackPlaying { audio.stopStack() } else { store.playStack(from: cursor >= store.timelineDuration - 0.1 ? 0 : cursor) }
-                } label: {
-                    Label(audio.isStackPlaying ? "Dừng" : "Phát", systemImage: audio.isStackPlaying ? "stop.fill" : "play.fill")
+                Button { session.togglePlay() } label: {
+                    Label(session.isPlaying ? "Dừng" : "Phát", systemImage: session.isPlaying ? "pause.fill" : "play.fill")
                         .frame(minWidth: 60)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
-                .disabled(store.videoClips.isEmpty)
+                .disabled(session.clips.isEmpty)
 
-                LiveTime(cursor: cursor) { t in
-                    Text("\(formatTimePrecise(t)) / \(formatTimePrecise(store.timelineDuration))")
-                        .font(.system(size: 11.5, design: .monospaced))
-                }
+                Text("\(formatTimePrecise(session.playhead)) / \(formatTimePrecise(session.duration))")
+                    .font(.system(size: 11.5, design: .monospaced))
 
                 Spacer()
 
-                Button { store.undoVideoTimelineEdit() } label: { Label("Hoàn tác", systemImage: "arrow.uturn.backward") }
-                    .disabled(store.videoTimelineUndo.isEmpty)
-                    .help("Hoàn tác bước dựng gần nhất của AI hoặc của bạn (⌥⌘Z ở Video AI SFX)")
+                Button { session.undo() } label: { Label("Hoàn tác", systemImage: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(session.undoStack.isEmpty)
+                    .help("Hoàn tác bước dựng gần nhất của AI hoặc của bạn (⌥⌘Z)")
 
-                Button { store.selection = .videoSFX } label: { Label("Thêm SFX…", systemImage: "film.stack.fill") }
-                    .disabled(store.videoClips.isEmpty)
-                    .help("Mở bản dựng này trong Video AI SFX để AI thêm âm thanh")
-
-                Button { store.exportVideoWithSFX() } label: { Label("Xuất video", systemImage: "square.and.arrow.up") }
-                    .disabled(store.videoClips.isEmpty || store.isExporting)
+                if session.isExporting {
+                    ProgressView(value: session.exportProgress).frame(width: 80)
+                } else {
+                    Button { session.exportVideo() } label: { Label("Xuất video", systemImage: "square.and.arrow.up") }
+                        .disabled(session.clips.isEmpty)
+                }
             }
             .controlSize(.small)
         }
@@ -142,35 +138,42 @@ struct AIEditView: View {
 
     private var timeline: some View {
         GeometryReader { geo in
-            let dur = max(1, store.timelineDuration)
+            let dur = max(1, session.duration)
             let pps = max(8, Double(geo.size.width - 24) / dur)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Timeline").font(.caption.bold()).foregroundStyle(.secondary)
-                    Text("\(store.videoClips.count) clip").font(.caption).foregroundStyle(.secondary)
+                    Text("\(session.clips.count) clip").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text("Kéo mép để cắt bớt · kéo thân để đổi thứ tự · ⌘B tách ở Video AI SFX")
+                    Text("Kéo mép để cắt bớt · kéo thân để đổi thứ tự · ⌘B tách tại đầu phát")
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
-                VideoClipTrack(
-                    clips: store.videoClips,
-                    selectedID: store.selectedVideoClipID,
-                    pps: pps,
-                    width: CGFloat(dur * pps) + 4,
-                    onSelect: { store.selectedVideoClipID = $0 },
-                    onSeek: { t in cursor = t; audio.seekVideo(to: t) },
-                    onTrim: { id, s, e in store.trimVideoClip(id, sourceStart: s, sourceEnd: e) },
-                    onMove: { id, pos in store.moveVideoClip(id, to: pos) }
-                )
-                .frame(height: 34)
-                if let id = store.selectedVideoClipID, store.videoClips.contains(where: { $0.id == id }) {
-                    HStack {
-                        Button("Xoá clip") { store.deleteVideoClip(id) }.disabled(store.videoClips.count < 2)
-                        Button("Nhân bản") { store.duplicateVideoClip(id) }
-                        Button("Tách ở đầu phát") { store.splitVideoClip(at: audio.isStackPlaying ? audio.clock.stackTime : cursor) }
-                    }
-                    .controlSize(.small)
+                ZStack(alignment: .topLeading) {
+                    VideoClipTrack(
+                        clips: session.clips,
+                        selectedID: session.selectedClipID,
+                        pps: pps,
+                        width: CGFloat(dur * pps) + 4,
+                        onSelect: { session.selectedClipID = $0 },
+                        onSeek: { t in session.seek(to: t) },
+                        onTrim: { id, s, e in session.trim(id, sourceStart: s, sourceEnd: e) },
+                        onMove: { id, pos in session.move(id, to: pos) }
+                    )
+                    Rectangle().fill(Color.red).frame(width: 2, height: 34)
+                        .offset(x: CGFloat(session.playhead * pps))
+                        .allowsHitTesting(false)
                 }
+                .frame(height: 34)
+                HStack {
+                    Button("Tách ở đầu phát") { session.split(at: session.playhead) }
+                        .keyboardShortcut("b", modifiers: [.command])
+                        .disabled(session.clips.isEmpty)
+                    if let id = session.selectedClipID, session.clips.contains(where: { $0.id == id }) {
+                        Button("Xoá clip") { session.delete(id) }
+                        Button("Nhân bản") { session.duplicate(id) }
+                    }
+                }
+                .controlSize(.small)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

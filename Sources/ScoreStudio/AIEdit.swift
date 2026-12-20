@@ -1,14 +1,15 @@
 import Foundation
 import SwiftUI
 import AppKit
+import AVFoundation
 
 // MARK: - AI Edit: footage in, chat commands, the AI cuts the timeline, a person reviews and adjusts.
 //
 // Footage files are analyzed once (shots, motion, scene tags, on-screen text, loudness curve). A chat
 // command goes to Claude (through the user's Claude Code CLI) with that analysis, a few keyframes per
 // file and the current timeline; Claude answers with the new timeline as a list of source ranges. The
-// result lands on the same multi-clip timeline the Video studio uses, so trims, splits, undo, SFX and
-// export all keep working by hand afterwards.
+// result lands on AI Edit's own timeline (separate from the Video AI SFX studio): its own clips, player,
+// undo and export, which the person then adjusts by hand.
 
 struct Footage: Identifiable {
     let id: String          // F1, F2… (what the AI refers to)
@@ -45,6 +46,165 @@ final class AIEditSession: ObservableObject {
 
     var isAnalyzing: Bool { footage.contains { $0.analysis == nil && !$0.status.hasPrefix("Lỗi") } }
 
+    // MARK: Own timeline (not shared with Video AI SFX)
+
+    @Published private(set) var clips: [VideoClip] = []
+    @Published var selectedClipID: UUID? = nil
+    @Published private(set) var undoStack: [[VideoClip]] = []
+    @Published private(set) var isPlaying = false
+    @Published private(set) var playhead: Double = 0
+    @Published private(set) var isExporting = false
+    @Published private(set) var exportProgress: Double = 0
+    let player = AVPlayer()
+    private var built: VideoTimelineBuilder.Built? = nil
+    private var buildTask: Task<Void, Never>? = nil
+    private var timeObserver: Any? = nil
+    private var endObserver: NSObjectProtocol? = nil
+
+    var duration: Double { clips.totalDuration }
+
+    private init() {
+        player.actionAtItemEnd = .pause
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.playhead = max(0, CMTimeGetSeconds(t))
+                self.isPlaying = self.player.rate > 0
+            }
+        }
+    }
+
+    /// Commits a new clip list (undoable) and rebuilds the picture.
+    func setClips(_ next: [VideoClip], undoable: Bool = true) {
+        guard next != clips else { return }
+        if undoable {
+            undoStack.append(clips)
+            if undoStack.count > 50 { undoStack.removeFirst() }
+        }
+        clips = next
+        if let s = selectedClipID, !clips.contains(where: { $0.id == s }) { selectedClipID = nil }
+        rebuild(keeping: min(playhead, max(0, duration - 0.05)))
+    }
+
+    func undo() {
+        guard let last = undoStack.popLast() else { return }
+        clips = last
+        rebuild(keeping: min(playhead, max(0, duration - 0.05)))
+    }
+
+    private func rebuild(keeping time: Double) {
+        buildTask?.cancel()
+        player.pause()
+        guard !clips.isEmpty else {
+            built = nil
+            player.replaceCurrentItem(with: nil)
+            playhead = 0
+            return
+        }
+        let snapshot = clips
+        buildTask = Task {
+            do {
+                let b = try await VideoTimelineBuilder.build(snapshot)
+                guard !Task.isCancelled else { return }
+                built = b
+                let item = AVPlayerItem(asset: b.asset)
+                item.videoComposition = b.videoComposition
+                player.replaceCurrentItem(with: item)
+                seek(to: time)
+            } catch {
+                guard !Task.isCancelled else { return }
+                messages.append(AIEditMessage(role: .system, text: "Không dựng được timeline: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    func togglePlay() {
+        if player.rate > 0 { player.pause(); isPlaying = false; return }
+        if playhead >= duration - 0.1 { seek(to: 0) }
+        player.play()
+        isPlaying = true
+    }
+
+    func seek(to t: Double) {
+        let c = max(0, min(t, duration))
+        playhead = c
+        player.seek(to: CMTime(seconds: c, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func appendFootage(_ f: Footage) {
+        guard f.duration > 0 else { return }
+        setClips(clips + [VideoClip(url: f.url, sourceStart: 0, sourceEnd: f.duration, sourceDuration: f.duration)])
+    }
+
+    func split(at time: Double) {
+        guard let i = clips.index(at: time) else { return }
+        let c = clips[i]
+        let local = time - clips.startTimes[i]
+        guard local >= VideoClip.minLength, c.length - local >= VideoClip.minLength else { return }
+        var a = c; a.sourceEnd = c.sourceStart + local
+        var b = c; b.id = UUID(); b.sourceStart = a.sourceEnd
+        var next = clips
+        next.replaceSubrange(i...i, with: [a, b])
+        setClips(next)
+        selectedClipID = b.id
+    }
+
+    func delete(_ id: UUID) {
+        setClips(clips.filter { $0.id != id })
+    }
+
+    func duplicate(_ id: UUID) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        var copy = clips[i]; copy.id = UUID()
+        var next = clips
+        next.insert(copy, at: i + 1)
+        setClips(next)
+        selectedClipID = copy.id
+    }
+
+    func trim(_ id: UUID, sourceStart: Double, sourceEnd: Double) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        var c = clips[i]
+        c.sourceStart = max(0, min(sourceStart, c.sourceDuration - VideoClip.minLength))
+        c.sourceEnd = min(c.sourceDuration, max(sourceEnd, c.sourceStart + VideoClip.minLength))
+        var next = clips
+        next[i] = c
+        setClips(next)
+    }
+
+    func move(_ id: UUID, to position: Int) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        var next = clips
+        let c = next.remove(at: i)
+        next.insert(c, at: min(max(0, position), next.count))
+        setClips(next)
+    }
+
+    func exportVideo() {
+        guard !clips.isEmpty, !isExporting else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie]
+        panel.nameFieldStringValue = "\(clips[0].name)_AIEdit.mp4"
+        guard panel.runModal() == .OK, let out = panel.url else { return }
+        let snapshot = clips
+        isExporting = true
+        exportProgress = 0
+        Task {
+            do {
+                let b = try await VideoTimelineBuilder.build(snapshot)
+                try await VideoExporter.export(videoAsset: b.asset, videoComposition: b.videoComposition, lanes: [],
+                                               originalVideoVolume: 1, muteOriginalVideo: false, to: out) { p in
+                    Task { @MainActor in AIEditSession.shared.exportProgress = p }
+                }
+                isExporting = false
+                NSWorkspace.shared.activateFileViewerSelecting([out])
+            } catch {
+                isExporting = false
+                messages.append(AIEditMessage(role: .system, text: "Xuất video lỗi: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     // MARK: Footage
 
     func openFootagePanel() {
@@ -67,7 +227,9 @@ final class AIEditSession: ObservableObject {
     }
 
     func removeFootage(_ id: String) {
+        guard let f = footage.first(where: { $0.id == id }) else { return }
         footage.removeAll { $0.id == id }
+        if clips.contains(where: { $0.url == f.url }) { setClips(clips.filter { $0.url != f.url }) }
     }
 
     private func analyzePending() {
@@ -130,7 +292,7 @@ final class AIEditSession: ObservableObject {
                 let model = store.claudeModel.isEmpty ? "sonnet" : store.claudeModel
                 let client = ClaudeCodeClient(executable: exe, model: model)
                 do {
-                    plan = try await AIEditPlanner.planWithClaude(command: text, footage: ready, timeline: store.videoClips,
+                    plan = try await AIEditPlanner.planWithClaude(command: text, footage: ready, timeline: clips,
                                                                   history: messages, client: client)
                     QuotaMonitor.shared.record(model: "claude-\(model)", kind: "ai-edit", ok: true, tokens: plan?.usage, error: nil)
                 } catch {
@@ -149,7 +311,7 @@ final class AIEditSession: ObservableObject {
 
             var msg = AIEditMessage(role: .ai, text: [p.reply, errorNote].compactMap { $0 }.joined(separator: "\n\n"))
             if !p.clips.isEmpty {
-                store.replaceVideoTimeline(p.clips.map(\.clip), toast: "AI Edit đã dựng \(p.clips.count) clip")
+                setClips(p.clips.map(\.clip))
                 msg.clipNotes = p.clips.enumerated().map { i, c in
                     "\(i + 1). \(c.footageID) \(formatTimePrecise(c.clip.sourceStart))–\(formatTimePrecise(c.clip.sourceEnd)): \(c.reason)"
                 }
