@@ -373,7 +373,8 @@ enum AIEditPlanner {
     - When changing only part of the timeline, still return the WHOLE new timeline.
     - Write "reply" and every "reason" in Vietnamese, short and concrete (cite file id and time).
 
-    Colour grading: a LUT LIST (ids L1, L2…, each with name and mood tags) is given. When the user asks for colour,     a look, a mood or "kéo màu", choose a LUT per clip from that list by scene tags, brightness and the asked mood, keep     one consistent look across a sequence unless asked otherwise, and set "lut_intensity" 0.3–1.0 (lower on already     strong or dark footage). When the user does not mention colour, keep each clip's current LUT as shown in CURRENT     TIMELINE (or none). "lut": null removes a look. Mention the colour choice in "reason".
+    Colour grading: a LUT LIST (ids L1, L2…, each with name and mood tags) is given. When the user asks for colour,     a look, a mood or "kéo màu", choose a LUT per clip from that list by scene tags, brightness and the asked mood, keep     one consistent look across a sequence unless asked otherwise, and set "lut_intensity" 0.3–1.0 (lower on already     strong or dark footage). When the user does not mention colour, keep each clip's current LUT as shown in CURRENT     TIMELINE (or none). "lut": null removes a look. When the user names a look (e.g. "ấm"/warm, "lạnh"/cool, \
+    "đen trắng"), use the LUT carrying that tag; an alternative may be suggested in "reply" only. Mention the colour choice in "reason".
 
     Return ONLY one JSON object, no markdown:
     {"reply": "…", "clips": [{"footage": "F1", "start": 0.0, "end": 3.2, "lut": "L2", "lut_intensity": 0.8, "reason": "…"}] }
@@ -438,6 +439,10 @@ enum AIEditPlanner {
             for (i, x) in luts.enumerated() {
                 l.append("  L\(i + 1) \"\(x.name)\" tags=[\(x.tags.joined(separator: ", "))]")
             }
+        }
+        if let asked = lutAsked(in: PromptParser.fold(command), luts: luts), let k = luts.firstIndex(where: { $0.id == asked.id }) {
+            l.append("USER ASKED LOOK: the command names a look that matches L\(k + 1) \"\(asked.name)\". Use L\(k + 1); "
+                     + "you may suggest another LUT in \"reply\", but do not substitute it.")
         }
         let recent = history.filter { $0.role != .system }.suffix(7).dropLast()
         if !recent.isEmpty {

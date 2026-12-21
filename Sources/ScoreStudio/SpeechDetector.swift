@@ -92,6 +92,7 @@ enum SpeechGuard {
     static let bedScale: Float = 0.6
     static let accentScale: Float = 0.7
     static let longAccentScale: Float = 0.5
+    static let accentCapOverSpeech: Float = 0.55
 
     static func apply(_ lanes: [StackLane], analysis a: VideoAnalysis, items: [SoundItem]) -> [StackLane] {
         guard !a.speechRanges.isEmpty else { return lanes }
@@ -114,6 +115,8 @@ enum SpeechGuard {
                 guard a.speechOverlap(s, e) > 0.25 else { return lane }
                 // A long stinger/swell that rings on through the line is treated like a bed.
                 l.volume *= a.speechOverlap(l.offset, l.offset + len) > 1.5 ? longAccentScale : accentScale
+                // Level evening can lift a quiet file well above 1; over a spoken line it never goes past this.
+                l.volume = min(l.volume, accentCapOverSpeech)
             }
             let tag = "(hạ nhỏ vì trùng lời thoại)"
             if !(l.note ?? "").contains(tag) { l.note = ((l.note ?? "") + " " + tag).trimmingCharacters(in: .whitespaces) }
