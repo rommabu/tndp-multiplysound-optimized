@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import AVFoundation
 
 /// Command-line diagnostics: `ScoreStudio --scan <dir>` / `--detect <file>` / `--render <dir> <out.wav>`
@@ -148,6 +149,65 @@ enum SelfTest {
                     }
                 } catch {
                     print("aiedit-test error: \(error)")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
+        // `ScoreStudio --lut-test <video> [file.cube]`: parse cubes, export a 2-clip timeline graded with LUTs,
+        // and compare the mean colour of graded vs plain frames.
+        if let i = args.firstIndex(of: "--lut-test"), i + 1 < args.count {
+            let video = URL(fileURLWithPath: args[i + 1])
+            let cubePath = (i + 2 < args.count && args[i + 2].lowercased().hasSuffix(".cube")) ? args[i + 2] : nil
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    for b in LUTStore.Builtin.allCases {
+                        let c = LUTStore.cube(for: "builtin:\(b.rawValue)")
+                        print("builtin \(b.rawValue): size=\(c?.size ?? 0) bytes=\(c?.data.count ?? 0)")
+                    }
+                    if let p = cubePath {
+                        let c = LUTStore.cube(for: p)
+                        print("cube \(URL(fileURLWithPath: p).lastPathComponent): size=\(c?.size ?? 0) \(c == nil ? "PARSE FAILED" : "ok")")
+                    }
+                    let base = try await VideoTimelineBuilder.makeClip(url: video)
+                    var a = base; a.sourceEnd = base.length / 2
+                    var b = base; b.id = UUID(); b.sourceStart = a.sourceEnd
+                    a.lutID = cubePath ?? "builtin:tealOrange"; a.lutIntensity = 1
+                    b.lutID = "builtin:filmBW"; b.lutIntensity = 1
+                    func meanColor(_ built: VideoTimelineBuilder.Built, at t: Double) throws -> (Double, Double, Double) {
+                        let g = AVAssetImageGenerator(asset: built.asset)
+                        g.videoComposition = built.videoComposition
+                        g.appliesPreferredTrackTransform = true
+                        g.maximumSize = CGSize(width: 160, height: 160)
+                        g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+                        let cg = try g.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil)
+                        let rep = NSBitmapImageRep(cgImage: cg)
+                        var r = 0.0, gg = 0.0, bb = 0.0, n = 0.0
+                        for y in stride(from: 0, to: rep.pixelsHigh, by: 4) {
+                            for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
+                                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                                r += c.redComponent; gg += c.greenComponent; bb += c.blueComponent; n += 1
+                            }
+                        }
+                        return (r / max(1, n), gg / max(1, n), bb / max(1, n))
+                    }
+                    let plainA = a.withoutLUT, plainB = b.withoutLUT
+                    let graded = try await VideoTimelineBuilder.build([a, b])
+                    let plain = try await VideoTimelineBuilder.build([plainA, plainB])
+                    for t in [a.length / 2, a.length + b.length / 2] {
+                        let g = try meanColor(graded, at: t), p = try meanColor(plain, at: t)
+                        print(String(format: "t=%.2fs plain rgb=(%.3f %.3f %.3f) graded rgb=(%.3f %.3f %.3f)", t, p.0, p.1, p.2, g.0, g.1, g.2))
+                    }
+                    let out = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lut-test.mp4")
+                    try await VideoExporter.export(videoAsset: graded.asset, videoComposition: graded.videoComposition, lanes: [],
+                                                   originalVideoVolume: 1, muteOriginalVideo: false, to: out)
+                    let d = CMTimeGetSeconds(try await AVURLAsset(url: out).load(.duration))
+                    print(String(format: "exported %@ (%.2fs, source parts %.2fs)", out.path as NSString, d, a.length + b.length))
+                } catch {
+                    print("lut-test error: \(error)")
                     exit(1)
                 }
                 sem.signal()

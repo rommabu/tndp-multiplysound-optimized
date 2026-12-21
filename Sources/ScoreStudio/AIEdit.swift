@@ -180,6 +180,19 @@ final class AIEditSession: ObservableObject {
         setClips(next)
     }
 
+    /// Sets one clip's LUT (nil removes it).
+    func setLUT(_ id: UUID, lutID: String?, intensity: Double? = nil) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        var next = clips
+        next[i].lutID = lutID
+        if let k = intensity { next[i].lutIntensity = max(0, min(1, k)) }
+        setClips(next)
+    }
+
+    func setLUTForAll(_ lutID: String?, intensity: Double) {
+        setClips(clips.map { var c = $0; c.lutID = lutID; c.lutIntensity = intensity; return c })
+    }
+
     func exportVideo() {
         guard !clips.isEmpty, !isExporting else { return }
         let panel = NSSavePanel()
@@ -293,7 +306,7 @@ final class AIEditSession: ObservableObject {
                 let client = ClaudeCodeClient(executable: exe, model: model)
                 do {
                     plan = try await AIEditPlanner.planWithClaude(command: text, footage: ready, timeline: clips,
-                                                                  history: messages, client: client)
+                                                                  history: messages, luts: LUTLibrary.shared.items, client: client)
                     QuotaMonitor.shared.record(model: "claude-\(model)", kind: "ai-edit", ok: true, tokens: plan?.usage, error: nil)
                 } catch {
                     if Task.isCancelled { return }
@@ -305,7 +318,7 @@ final class AIEditSession: ObservableObject {
             }
             if Task.isCancelled { return }
             if plan == nil {
-                plan = AIEditPlanner.planOffline(command: text, footage: ready)
+                plan = AIEditPlanner.planOffline(command: text, footage: ready, current: clips, luts: LUTLibrary.shared.items)
             }
             guard let p = plan else { return }
 
@@ -313,7 +326,9 @@ final class AIEditSession: ObservableObject {
             if !p.clips.isEmpty {
                 setClips(p.clips.map(\.clip))
                 msg.clipNotes = p.clips.enumerated().map { i, c in
-                    "\(i + 1). \(c.footageID) \(formatTimePrecise(c.clip.sourceStart))–\(formatTimePrecise(c.clip.sourceEnd)): \(c.reason)"
+                    "\(i + 1). \(c.footageID) \(formatTimePrecise(c.clip.sourceStart))–\(formatTimePrecise(c.clip.sourceEnd))"
+                        + (c.clip.lutID.flatMap { LUTLibrary.shared.item($0)?.name }.map { " · màu: \($0) \(Int(c.clip.lutIntensity * 100))%" } ?? "")
+                        + ": \(c.reason)"
                 }
                 msg.applied = true
             }
@@ -358,8 +373,10 @@ enum AIEditPlanner {
     - When changing only part of the timeline, still return the WHOLE new timeline.
     - Write "reply" and every "reason" in Vietnamese, short and concrete (cite file id and time).
 
+    Colour grading: a LUT LIST (ids L1, L2…, each with name and mood tags) is given. When the user asks for colour,     a look, a mood or "kéo màu", choose a LUT per clip from that list by scene tags, brightness and the asked mood, keep     one consistent look across a sequence unless asked otherwise, and set "lut_intensity" 0.3–1.0 (lower on already     strong or dark footage). When the user does not mention colour, keep each clip's current LUT as shown in CURRENT     TIMELINE (or none). "lut": null removes a look. Mention the colour choice in "reason".
+
     Return ONLY one JSON object, no markdown:
-    {"reply": "…", "clips": [{"footage": "F1", "start": 0.0, "end": 3.2, "reason": "…"}] }
+    {"reply": "…", "clips": [{"footage": "F1", "start": 0.0, "end": 3.2, "lut": "L2", "lut_intensity": 0.8, "reason": "…"}] }
     """
 
     static func loudnessCurve(_ a: VideoAnalysis) -> String {
@@ -376,8 +393,15 @@ enum AIEditPlanner {
         return out
     }
 
-    static func report(footage: [Footage], timeline: [VideoClip], history: [AIEditMessage], command: String) -> String {
+    /// LUT ids the AI sees (L1, L2…) mapped to library ids.
+    static func lutIDs(_ luts: [LUTItem]) -> [String: String] {
+        Dictionary(luts.enumerated().map { ("L\($0.offset + 1)", $0.element.id) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    static func report(footage: [Footage], timeline: [VideoClip], history: [AIEditMessage], command: String,
+                       luts: [LUTItem] = []) -> String {
         var l: [String] = []
+        let lutShort = Dictionary(luts.enumerated().map { ($0.element.id, "L\($0.offset + 1)") }, uniquingKeysWith: { a, _ in a })
         l.append("FOOTAGE:")
         for f in footage {
             guard let a = f.analysis else { continue }
@@ -401,7 +425,14 @@ enum AIEditPlanner {
         } else {
             l.append("\nCURRENT TIMELINE:")
             for (i, c) in timeline.enumerated() {
-                l.append(String(format: "  %d. %@ %.2f–%.2f", i + 1, byURL[c.url] ?? c.name, c.sourceStart, c.sourceEnd))
+                let look = c.lutID.flatMap { lutShort[$0] }.map { String(format: " lut=%@ %.0f%%", $0, c.lutIntensity * 100) } ?? ""
+                l.append(String(format: "  %d. %@ %.2f–%.2f%@", i + 1, byURL[c.url] ?? c.name, c.sourceStart, c.sourceEnd, look))
+            }
+        }
+        if !luts.isEmpty {
+            l.append("\nLUT LIST:")
+            for (i, x) in luts.enumerated() {
+                l.append("  L\(i + 1) \"\(x.name)\" tags=[\(x.tags.joined(separator: ", "))]")
             }
         }
         let recent = history.filter { $0.role != .system }.suffix(7).dropLast()
@@ -414,7 +445,7 @@ enum AIEditPlanner {
     }
 
     static func planWithClaude(command: String, footage: [Footage], timeline: [VideoClip], history: [AIEditMessage],
-                               client: ClaudeCodeClient) async throws -> AIEditPlan {
+                               luts: [LUTItem] = [], client: ClaudeCodeClient) async throws -> AIEditPlan {
         var content: [[String: Any]] = []
         // Up to 3 keyframes per file, 15 in all.
         var budget = 15
@@ -429,9 +460,9 @@ enum AIEditPlanner {
                 budget -= 1
             }
         }
-        content.append(["type": "text", "text": report(footage: footage, timeline: timeline, history: history, command: command)])
+        content.append(["type": "text", "text": report(footage: footage, timeline: timeline, history: history, command: command, luts: luts)])
         let (text, usage) = try await client.generate(system: systemPrompt, content: content)
-        var plan = try decode(text, footage: footage)
+        var plan = try decode(text, footage: footage, luts: luts)
         plan.usage = usage
         return plan
     }
@@ -442,12 +473,15 @@ enum AIEditPlanner {
             let start: Double
             let end: Double
             let reason: String?
+            let lut: String?
+            let lut_intensity: Double?
         }
         let reply: String?
         let clips: [C]?
     }
 
-    static func decode(_ raw: String, footage: [Footage]) throws -> AIEditPlan {
+    static func decode(_ raw: String, footage: [Footage], luts: [LUTItem] = []) throws -> AIEditPlan {
+        let lutMap = lutIDs(luts)
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if let a = s.firstIndex(of: "{"), let b = s.lastIndex(of: "}") { s = String(s[a...b]) }
         let p = try JSONDecoder().decode(PlanJSON.self, from: Data(s.utf8))
@@ -459,9 +493,12 @@ enum AIEditPlanner {
             let st = max(0, min(c.start, a.duration))
             let en = max(0, min(c.end, a.duration))
             guard en - st >= 0.2 else { dropped += 1; continue }
-            clips.append(.init(footageID: f.id,
-                               clip: VideoClip(url: f.url, sourceStart: st, sourceEnd: en, sourceDuration: a.duration),
-                               reason: c.reason ?? ""))
+            var clip = VideoClip(url: f.url, sourceStart: st, sourceEnd: en, sourceDuration: a.duration)
+            if let l = c.lut, let id = lutMap[l.uppercased()] {
+                clip.lutID = id
+                clip.lutIntensity = max(0, min(1, c.lut_intensity ?? 1))
+            }
+            clips.append(.init(footageID: f.id, clip: clip, reason: c.reason ?? ""))
         }
         var reply = p.reply ?? ""
         if dropped > 0 { reply += "\n(Bỏ \(dropped) đoạn AI trả về không hợp lệ.)" }
@@ -469,8 +506,42 @@ enum AIEditPlanner {
     }
 
     /// Rule-based cut used when Claude is not available: picks shots, trims them to fit the asked length.
-    static func planOffline(command: String, footage: [Footage]) -> AIEditPlan {
+    /// LUT the words of a command ask for ("ấm", "lạnh", "film", "đen trắng"…), if any.
+    static func lutAsked(in folded: String, luts: [LUTItem]) -> LUTItem? {
+        let wants: [(String, String)] = [
+            ("am ap", "warm"), ("mau am", "warm"), ("tone am", "warm"), ("hoang hon", "warm"), ("nang vang", "warm"),
+            ("mau lanh", "cool"), ("tone lanh", "cool"), ("lanh lung", "cool"), ("xanh", "cool"),
+            ("teal", "teal"), ("dien anh", "cinematic"), ("cinematic", "cinematic"), ("film", "film"),
+            ("den trang", "bw"), ("trang den", "bw"), ("co dien", "vintage"), ("vintage", "vintage"), ("phai mau", "faded"),
+            ("ban dem", "night"), ("mau dem", "night"), ("u am", "moody"), ("mau toi", "dark"), ("tuong phan", "contrast"), ("ruc ro", "vivid"),
+        ]
+        for (k, tag) in wants where folded.contains(k) {
+            if let hit = luts.first(where: { !$0.isBuiltin && $0.tags.contains(tag) }) ?? luts.first(where: { $0.tags.contains(tag) }) {
+                return hit
+            }
+        }
+        for x in luts where folded.contains(PromptParser.fold(x.name)) { return x }
+        return nil
+    }
+
+    static func planOffline(command: String, footage: [Footage], current: [VideoClip] = [], luts: [LUTItem] = []) -> AIEditPlan {
         let t = PromptParser.fold(command)
+        let colourWords = ["mau", "lut", "look", "tone"]
+        let asksColour = colourWords.contains { t.contains($0) }
+        let lut = lutAsked(in: t, luts: luts)
+        let byURL = Dictionary(footage.map { ($0.url, $0.id) }, uniquingKeysWith: { a, _ in a })
+        // A colour-only command on an existing cut: keep the cut, change the look.
+        let asksCut = t.range(of: #"\d+\s*(s|giay|phut)|dung|cat|ghep|bo "#, options: .regularExpression) != nil
+        if (asksColour || lut != nil), !current.isEmpty, !asksCut {
+            guard let l = lut else {
+                return AIEditPlan(reply: "Mình chưa hiểu bạn muốn màu nào. Thử: ấm, lạnh, teal & orange, film, đen trắng, vintage, đêm.", clips: [])
+            }
+            let clips = current.map { c -> AIEditPlan.PlannedClip in
+                var n = c; n.lutID = l.id; n.lutIntensity = 0.8
+                return .init(footageID: byURL[c.url] ?? c.name, clip: n, reason: "Kéo màu \(l.name) 80%")
+            }
+            return AIEditPlan(reply: "Dựng bằng luật offline: giữ nguyên các đoạn, kéo màu \(l.name) 80% cho cả timeline.", clips: clips)
+        }
         var target: Double? = nil
         if let r = t.range(of: #"(\d+(?:[.,]\d+)?)\s*(s|giay|sec|second)"#, options: .regularExpression) {
             let num = t[r].replacingOccurrences(of: ",", with: ".").filter { "0123456789.".contains($0) }
@@ -516,13 +587,15 @@ enum AIEditPlanner {
         // Shots are chosen by strength but always played in story order.
         chosen.sort { $0.0.order < $1.0.order }
         let clips = chosen.map { c, st, en in
-            AIEditPlan.PlannedClip(footageID: c.f.id,
-                                   clip: VideoClip(url: c.f.url, sourceStart: st, sourceEnd: en, sourceDuration: c.f.duration),
-                                   reason: wantsAction ? "Cảnh chuyển động \(Int(c.s.motion * 100))%" : "Cảnh \(c.s.index) theo thứ tự quay")
+            var clip = VideoClip(url: c.f.url, sourceStart: st, sourceEnd: en, sourceDuration: c.f.duration)
+            if let l = lut { clip.lutID = l.id; clip.lutIntensity = 0.8 }
+            return AIEditPlan.PlannedClip(footageID: c.f.id, clip: clip,
+                                          reason: wantsAction ? "Cảnh chuyển động \(Int(c.s.motion * 100))%" : "Cảnh \(c.s.index) theo thứ tự quay")
         }
         let reply = "Dựng bằng luật offline: \(clips.count) đoạn, tổng \(formatTimePrecise(acc))"
             + (wantsAction ? ", chọn cảnh nhiều chuyển động, giữ thứ tự quay." : ", giữ thứ tự quay.")
             + (dropQuiet ? " Đã bỏ các cảnh im lặng." : "")
+            + (lut.map { " Kéo màu \($0.name) 80%." } ?? "")
         return AIEditPlan(reply: reply, clips: clips)
     }
 }

@@ -6,6 +6,8 @@ struct AIEditView: View {
     @EnvironmentObject var store: LibraryStore
     @StateObject private var session = AIEditSession.shared
     @State private var binTargeted = false
+    @StateObject private var luts = LUTLibrary.shared
+    @State private var showLUTs = false
 
     var body: some View {
         HSplitView {
@@ -21,6 +23,14 @@ struct AIEditView: View {
                 .frame(minWidth: 300, idealWidth: 360, maxWidth: 520)
         }
         .onDisappear { session.player.pause() }
+        .sheet(isPresented: $showLUTs) {
+            LUTLibraryView(sample: session.footage.first?.analysis?.filmstrip.first?.image,
+                           selectedClip: session.selectedClipID) { lutID in
+                if let id = session.selectedClipID { session.setLUT(id, lutID: lutID) }
+                else { session.setLUTForAll(lutID, intensity: 0.8) }
+            }
+            .environmentObject(luts)
+        }
     }
 
     // MARK: Footage bin
@@ -117,6 +127,9 @@ struct AIEditView: View {
 
                 Spacer()
 
+                Button { showLUTs = true } label: { Label("Thư viện LUT", systemImage: "camera.filters") }
+                    .help("Quản lý LUT .cube và áp màu cho clip đang chọn (hoặc cả timeline)")
+
                 Button { session.undo() } label: { Label("Hoàn tác", systemImage: "arrow.uturn.backward") }
                     .keyboardShortcut("z", modifiers: [.command, .option])
                     .disabled(session.undoStack.isEmpty)
@@ -168,9 +181,21 @@ struct AIEditView: View {
                     Button("Tách ở đầu phát") { session.split(at: session.playhead) }
                         .keyboardShortcut("b", modifiers: [.command])
                         .disabled(session.clips.isEmpty)
-                    if let id = session.selectedClipID, session.clips.contains(where: { $0.id == id }) {
+                    if let id = session.selectedClipID, let clip = session.clips.first(where: { $0.id == id }) {
                         Button("Xoá clip") { session.delete(id) }
                         Button("Nhân bản") { session.duplicate(id) }
+                        Divider().frame(height: 14)
+                        Picker("Màu", selection: Binding(
+                            get: { clip.lutID ?? "" },
+                            set: { session.setLUT(id, lutID: $0.isEmpty ? nil : $0) })) {
+                            Text("Không LUT").tag("")
+                            ForEach(luts.items) { Text($0.name).tag($0.id) }
+                        }
+                        .frame(maxWidth: 200)
+                        if clip.lutID != nil {
+                            IntensitySlider(value: clip.lutIntensity) { session.setLUT(id, lutID: clip.lutID, intensity: $0) }
+                            Button("Áp cho mọi clip") { session.setLUTForAll(clip.lutID, intensity: clip.lutIntensity) }
+                        }
                     }
                 }
                 .controlSize(.small)
@@ -178,7 +203,7 @@ struct AIEditView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .frame(height: 96)
+        .frame(height: 104)
     }
 
     // MARK: Chat
@@ -261,5 +286,124 @@ struct AIEditView: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
             .padding(.trailing, 30)
         }
+    }
+}
+
+/// Slider that commits once on release (each commit rebuilds the picture).
+private struct IntensitySlider: View {
+    let value: Double
+    let commit: (Double) -> Void
+    @State private var live: Double? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Slider(value: Binding(get: { live ?? value }, set: { live = $0 }), in: 0...1) { editing in
+                if !editing, let v = live { commit(v); live = nil }
+            }
+            .frame(width: 90)
+            Text("\(Int(((live ?? value) * 100).rounded()))%").font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
+        }
+        .help("Độ đậm của LUT")
+    }
+}
+
+// MARK: - LUT library window
+
+struct LUTLibraryView: View {
+    @EnvironmentObject var luts: LUTLibrary
+    @Environment(\.dismiss) private var dismiss
+    let sample: NSImage?
+    let selectedClip: UUID?
+    let apply: (String?) -> Void
+    @State private var previews: [String: NSImage] = [:]
+    @State private var targeted = false
+
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("Thư viện LUT", systemImage: "camera.filters").font(.title3.bold())
+                Spacer()
+                Button("Nhập file .cube…") { luts.importPanel() }
+                Button("Thêm thư mục…") { luts.addFolderPanel() }
+                Button("Quét lại") { previews = [:]; luts.reload() }
+                Button("Xong") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(luts.folders, id: \.self) { f in
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text(f.path).font(.caption).lineLimit(1).truncationMode(.middle)
+                        if !FileManager.default.fileExists(atPath: f.path) {
+                            Text("(chưa có, nhập file để tạo)").font(.caption).foregroundStyle(.orange)
+                        }
+                        Spacer()
+                        Button("Mở") { NSWorkspace.shared.open(f) }.controlSize(.small)
+                            .disabled(!FileManager.default.fileExists(atPath: f.path))
+                        Button { luts.removeFolder(f) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                Text(selectedClip == nil ? "Bấm một LUT để áp cho cả timeline (80%)." : "Bấm một LUT để áp cho clip đang chọn.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            Divider().padding(.top, 8)
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    lutCell(id: nil, name: "Không LUT", tags: [], builtin: true)
+                    ForEach(luts.items) { x in
+                        lutCell(id: x.id, name: x.name, tags: x.tags, builtin: x.isBuiltin)
+                    }
+                }
+                .padding(12)
+            }
+            .background(targeted ? Color.orange.opacity(0.08) : Color.clear)
+            .dropDestination(for: URL.self) { urls, _ in
+                luts.importFiles(urls)
+                return urls.contains { $0.pathExtension.lowercased() == "cube" }
+            } isTargeted: { targeted = $0 }
+        }
+        .frame(minWidth: 680, minHeight: 520)
+    }
+
+    private func lutCell(id: String?, name: String, tags: [String], builtin: Bool) -> some View {
+        Button {
+            apply(id)
+            dismiss()
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.5))
+                    if let img = previewImage(id) {
+                        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                    } else {
+                        Image(systemName: "camera.filters").font(.title).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                HStack(spacing: 4) {
+                    Text(name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                    if builtin && id != nil { Text("có sẵn").font(.system(size: 9)).foregroundStyle(.secondary) }
+                }
+                if !tags.isEmpty {
+                    Text(tags.joined(separator: " · ")).font(.system(size: 9.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(id ?? "Bỏ màu")
+    }
+
+    private func previewImage(_ id: String?) -> NSImage? {
+        let sample = self.sample ?? LUTLibrary.sampleImage
+        guard let id else { return sample }
+        if let p = previews[id] { return p }
+        let made = LUTLibrary.preview(sample, lutID: id)
+        if let made { DispatchQueue.main.async { previews[id] = made } }
+        return made
     }
 }
