@@ -85,11 +85,12 @@ extension VideoAnalysis {
     var speechTotal: Double { speechRanges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
 }
 
-/// Keeps added sound under the dialogue: beds and music that run over speech are capped low,
-/// and hits/whooshes that land on a spoken line are turned down. Runs after every engine.
+/// Keeps added sound under the dialogue: beds and music that run over speech are turned down by
+/// about 4.4 dB, and hits/whooshes that land on a spoken line by about 3 dB. Runs after every engine.
+/// Relative, not a fixed cap, so the per-file level evening done when the layer was placed still holds.
 enum SpeechGuard {
-    static let bedCap: Float = 0.32
-    static let accentCap: Float = 0.55
+    static let bedScale: Float = 0.6
+    static let accentScale: Float = 0.7
 
     static func apply(_ lanes: [StackLane], analysis a: VideoAnalysis, items: [SoundItem]) -> [StackLane] {
         guard !a.speechRanges.isEmpty else { return lanes }
@@ -104,15 +105,13 @@ enum SpeechGuard {
             var l = lane
             if isBed {
                 let share = a.speechOverlap(l.offset, l.offset + len) / len
-                guard share > 0.3, l.volume > bedCap else { return lane }
-                l.volume = bedCap
+                guard share > 0.3 else { return lane }
+                l.volume *= bedScale
             } else {
                 // The loud part of an accent: a riser peaks at its end, the rest hit near their start.
                 let (s, e) = role == .riser ? (l.offset + len - 1.0, l.offset + len + 0.3) : (l.offset, l.offset + min(len, 1.5))
                 guard a.speechOverlap(s, e) > 0.25 else { return lane }
-                let v = min(l.volume * 0.7, accentCap)
-                guard v < l.volume else { return lane }
-                l.volume = v
+                l.volume *= accentScale
             }
             let tag = "(hạ nhỏ vì trùng lời thoại)"
             if !(l.note ?? "").contains(tag) { l.note = ((l.note ?? "") + " " + tag).trimmingCharacters(in: .whitespaces) }
