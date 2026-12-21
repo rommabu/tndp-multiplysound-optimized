@@ -13,6 +13,11 @@ enum FCPXMLExporter {
         let volume: Float
         let fadeIn: Double
         let fadeOut: Double
+        /// Why the AI placed it; shown as the clip's note in Final Cut.
+        var note: String? = nil
+        /// Seconds from the file start to its measured loudest moment; exported as a marker so the
+        /// sync point is visible (and snappable) in Final Cut / Resolve.
+        var syncPoint: Double? = nil
     }
 
     private static let timebase = 48000
@@ -79,6 +84,7 @@ enum FCPXMLExporter {
             for (i, c) in list {
                 let db = c.volume <= 0.0001 ? -96.0 : max(-96.0, 20.0 * log10(Double(c.volume)))
                 out += "          <asset-clip ref=\"\(assetIDs[c.url] ?? "a1")\" lane=\"\(i + 1)\" offset=\"\(t(base + c.offset))\" name=\"\(esc(c.name))\" start=\"0s\" duration=\"\(t(c.length))\" tcFormat=\"NDF\">\n"
+                if let n = c.note, !n.isEmpty { out += "            <note>\(esc(n))</note>\n" }
                 out += "            <adjust-volume amount=\"\(String(format: "%.2f", db))dB\">\n"
                 if c.fadeIn > 0.01 || c.fadeOut > 0.01 {
                     out += "              <param name=\"amount\">\n"
@@ -87,6 +93,9 @@ enum FCPXMLExporter {
                     out += "              </param>\n"
                 }
                 out += "            </adjust-volume>\n"
+                if let p = c.syncPoint, p > 0.005, p < c.length {
+                    out += "            <marker start=\"\(t(p))\" duration=\"1/48000s\" value=\"Điểm sync · \(esc(c.name))\"/>\n"
+                }
                 out += "          </asset-clip>\n"
             }
             return out

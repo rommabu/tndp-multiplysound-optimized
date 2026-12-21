@@ -103,8 +103,12 @@ enum VideoSFXComposer {
     CRITICAL SYNC & ALIGNMENT RULES:
     Every layer uses `target_time` (in seconds, e.g. 4.38) + `alignment` so the app aligns waveforms to exact video frames:
     1. `"hit_at_start"` — for Hits, Booms, Drum one-shots, Clicks, Impacts: sound starts RIGHT ON `target_time` (e.g. a title card reveal, flash, impact cut, or climax beat).
-    2. `"peak_at_end"` — for Risers: risers reach maximum energy at the VERY END of the audio file! Set `target_time` to the exact timestamp of the cut / impact / title reveal, and the app automatically places the riser at `target_time - file_duration` so its peak hits the frame! Do NOT trim risers (`length` = full duration).
-    3. `"center_on_cut"` — for Whooshes, Transitions, Swells: set `target_time` to the cut or whip-pan timestamp; the app centers the sweep across `target_time` so it bridges the cut smoothly!
+    2. `"peak_at_end"` — for Risers: set `target_time` to the exact timestamp of the cut / impact / title reveal; the app places the riser so its measured peak (`peak_at`, or the file end when missing) hits that frame. Do NOT trim risers (`length` = full duration).
+    3. `"center_on_cut"` — for Whooshes, Transitions, Swells: set `target_time` to the cut or whip-pan timestamp; the app puts the loudest point of the sweep on `target_time` so it bridges the cut.
+    The catalog gives each sound `peak_at` = seconds from the file start to its measured loudest moment. The app puts that \
+    moment (not the file start or end) on `target_time` for hits, risers and whooshes, so set `target_time` to the exact frame of \
+    the cut / impact / title and never subtract the build-up yourself. `level_db` is the file's measured level; the app evens \
+    all files out first, so `volume` is purely the mix balance you want.
     4. `"bed"` — for Ambience, Drones, Pads, Foley beds, Rhythms, Melodies: sound starts at `target_time` and plays for `length` seconds (with smooth `fade_in` / `fade_out`).
 
     SOUND SELECTION & CRAFT:
@@ -485,25 +489,44 @@ enum VideoSFXComposer {
         let role = SoundRole.of(item)
         let a = alignment.lowercased()
         let effReqLen = (requestedLength > 0.15 && requestedLength < item.duration - 0.05) ? requestedLength : item.duration
+        // Measured loudest moment of the file (nil until the library has been measured).
+        let peak: Double? = SoundProfiler.shared.cached(item).map { min(max(0, $0.peak), item.duration) }
+        /// Keeps a trimmed length long enough to include the peak and a short ring after it.
+        func lengthKeepingPeak(_ len: Double, peak p: Double) -> Double? {
+            let l = max(len, min(item.duration, p + 0.4))
+            return l < item.duration - 0.05 ? l : nil
+        }
 
         switch a {
         case "peak_at_end":
-            // Risers peak at the very end of the file
-            if targetTime >= item.duration {
-                return (max(0, targetTime - item.duration), nil, min(1.2, item.duration * 0.25), nil)
+            // Risers: their peak lands on the target frame. Without a measurement the peak is assumed at the file end.
+            let p = peak ?? item.duration
+            if targetTime >= p {
+                return (max(0, targetTime - p), nil, min(1.2, p * 0.25), nil)
             } else {
-                // Target is earlier than riser duration -> start at 0 and trim to targetTime if needed (or let small riser play)
+                // Target is earlier than the build-up -> start at 0 and trim to targetTime if needed (or let small riser play)
                 return (0, min(item.duration, max(0.8, targetTime)), 0.3, 0.25)
             }
         case "center_on_cut":
+            if let p = peak, p > 0.03 {
+                // The loudest point of the sweep crosses the cut.
+                let off = max(0, targetTime - p)
+                let len = lengthKeepingPeak(effReqLen, peak: p)
+                let played = len ?? item.duration
+                return (off, len, 0.08, min(1.2, max(0.1, played - p) * 0.6))
+            }
             let lead = min(1.15, effReqLen * 0.45)
             let off = max(0, targetTime - lead)
             let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
             return (off, len, 0.08, min(1.2, effReqLen * 0.35))
         case "hit_at_start":
-            let off = max(0, min(max(0, videoDuration - 0.25), targetTime))
-            let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
-            return (off, len, nil, len != nil ? min(1.2, effReqLen * 0.35) : nil)
+            // The impact itself (not the file start) lands on the frame; most hits peak a few ms in,
+            // reversed hits and booms with a build can peak seconds in.
+            let p = peak ?? 0
+            let off = max(0, min(max(0, videoDuration - 0.25), targetTime) - p)
+            let len: Double? = peak != nil ? lengthKeepingPeak(effReqLen, peak: p)
+                : (effReqLen < item.duration - 0.05 ? effReqLen : nil)
+            return (off, len, nil, len != nil ? min(1.2, (len ?? effReqLen) * 0.35) : nil)
         case "bed":
             let off = max(0, targetTime)
             let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
@@ -564,7 +587,8 @@ enum VideoSFXComposer {
             let finalLen: Double? = eff < it.duration - 0.05 ? eff : nil
 
             let role = SoundRole.of(it)
-            var vol = Float(max(0.08, min(1.15, l.volume)))
+            // The AI picks a mix level assuming every file is equally loud; even the files out first.
+            var vol = Float(max(0.05, min(1.2, Float(max(0.08, min(1.15, l.volume))) * SoundProfiler.shared.levelGain(it))))
             if hasLoudOrigAudio && (role == .pad || role == .melody || role == .rhythm || role == .drumLoop) {
                 vol = min(vol, 0.48)
             }
@@ -593,13 +617,14 @@ enum VideoSFXComposer {
                 let role = SoundRole.of(cand)
                 let targetEv = keyEvents.dropFirst(added).first ?? keyEvents.first
                 let t = targetEv?.time ?? (D * 0.5)
+                _ = SoundProfiler.shared.profile(cand)
                 let al = alignOffset(for: cand, targetTime: t, alignment: "auto", requestedLength: min(cand.duration, 6), videoDuration: D)
                 let eff = min(al.length ?? cand.duration, max(0.3, D - al.offset))
                 if al.offset < D - 0.2 {
                     rawLanes.append(StackLane(
                         itemID: cand.id,
                         offset: (al.offset * 100).rounded() / 100,
-                        volume: (role == .pad || role == .texture) ? 0.42 : 0.78,
+                        volume: min(1.2, ((role == .pad || role == .texture) ? 0.42 : 0.78) * SoundProfiler.shared.levelGain(cand)),
                         length: eff < cand.duration - 0.05 ? eff : nil,
                         fadeIn: al.fadeIn,
                         fadeOut: al.fadeOut,
@@ -740,6 +765,7 @@ enum VideoSFXComposer {
 
         func addLane(_ it: SoundItem, targetTime: Double, alignment: String, maxLen: Double? = nil, vol: Float, reason: String) {
             let reqLen = maxLen ?? it.duration
+            _ = SoundProfiler.shared.profile(it)   // measure on demand so the peak and level are known
             let al = alignOffset(for: it, targetTime: targetTime, alignment: alignment, requestedLength: reqLen, videoDuration: D)
             guard al.offset < D - 0.15 else { return }
             var eff = min(al.length ?? it.duration, D - al.offset)
@@ -749,7 +775,7 @@ enum VideoSFXComposer {
             lanes.append(StackLane(
                 itemID: it.id,
                 offset: (al.offset * 100).rounded() / 100,
-                volume: vol,
+                volume: min(1.2, vol * SoundProfiler.shared.levelGain(it)),
                 length: eff < it.duration - 0.05 ? eff : nil,
                 fadeIn: al.fadeIn.map { min($0, eff * 0.5) },
                 fadeOut: al.fadeOut.map { min($0, eff * 0.5) },
