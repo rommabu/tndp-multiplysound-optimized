@@ -882,13 +882,14 @@ enum VideoSFXComposer {
         // Pick top events while maintaining minimum spacing so sounds don't pile up muddy
         let minSpacing = req.density == .cinematic ? 0.65 : (req.density == .balanced ? 1.1 : 1.8)
         var chosenEvents: [VideoEvent] = []
-        // On a spoken line only a title, or a very strong cut/flash, earns an accent (any accent at cinematic density),
+        // On a spoken line only a title, or a very hard cut, earns an accent (any accent at cinematic density),
         // so the event budget goes to the gaps between lines.
         func allowedOverSpeech(_ e: VideoEvent) -> Bool {
             if req.density == .cinematic { return e.kind != .audioPeak }
             switch e.kind {
             case .titleCard: return true
-            case .cut, .flash: return e.strength >= 0.85
+            // Flash/impact detection reads 100% on many talking shots, so only a hard picture cut counts.
+            case .cut: return e.strength >= 0.9
             default: return false
             }
         }

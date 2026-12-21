@@ -149,7 +149,7 @@ enum SelfTest {
                     print("luts: \(luts.count)")
                     let off = AIEditPlanner.planOffline(command: command, footage: footage, luts: luts)
                     print("offline: \(off.reply)")
-                    for c in off.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                    for c in off.clips { print(String(format: "   %@ %.2f–%.2f lut=%@ %.0f%%  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, (c.clip.lutID ?? "-") as NSString, c.clip.lutIntensity * 100, c.reason as NSString)) }
                     if let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") {
                         let t0 = Date()
                         let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [], luts: luts,

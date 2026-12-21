@@ -91,6 +91,7 @@ extension VideoAnalysis {
 enum SpeechGuard {
     static let bedScale: Float = 0.6
     static let accentScale: Float = 0.7
+    static let longAccentScale: Float = 0.5
 
     static func apply(_ lanes: [StackLane], analysis a: VideoAnalysis, items: [SoundItem]) -> [StackLane] {
         guard !a.speechRanges.isEmpty else { return lanes }
@@ -111,7 +112,8 @@ enum SpeechGuard {
                 // The loud part of an accent: a riser peaks at its end, the rest hit near their start.
                 let (s, e) = role == .riser ? (l.offset + len - 1.0, l.offset + len + 0.3) : (l.offset, l.offset + min(len, 1.5))
                 guard a.speechOverlap(s, e) > 0.25 else { return lane }
-                l.volume *= accentScale
+                // A long stinger/swell that rings on through the line is treated like a bed.
+                l.volume *= a.speechOverlap(l.offset, l.offset + len) > 1.5 ? longAccentScale : accentScale
             }
             let tag = "(hạ nhỏ vì trùng lời thoại)"
             if !(l.note ?? "").contains(tag) { l.note = ((l.note ?? "") + " " + tag).trimmingCharacters(in: .whitespaces) }
