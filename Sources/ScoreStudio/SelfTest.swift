@@ -102,20 +102,23 @@ enum SelfTest {
                     let analysis = try await VideoAnalyzer.analyze(url: videoURL)
                     let req = VideoSFXRequest(analysis: analysis, mode: .sfxAndAmbience, density: .balanced, hint: "", forcedKey: nil, preferAddedLibraries: true, seed: 7)
                     let arr = VideoSFXComposer.composeOffline(req, items: items)
-                    let lanes = LaneExplainer.annotate(arr.lanes, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
+                    let guarded = SpeechGuard.apply(arr.lanes, analysis: analysis, items: items)
+                    let lanes = LaneExplainer.annotate(guarded, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
                     let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                     print("items=\(items.count) lanes=\(lanes.count) key=\(arr.key.shortName)")
                     print("speech: " + (analysis.speechRanges.isEmpty ? "none" : analysis.speechRanges.map { String(format: "%.1f–%.1f", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")))
                     let rp = VideoSFXComposer.relevantPool(items, req: req)
                     print("relevant pool: \(rp.count) of \(items.count); roles: " + Dictionary(grouping: rp, by: { SoundRole.of($0).viLabel }).map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " "))
-                    let names = lanes.compactMap { byID[$0.itemID]?.name }
+                    // A bed laid in back-to-back segments ("(nối tiếp)") is one sound, not a repeat.
+                    let names = lanes.filter { !($0.note ?? "").hasPrefix("(nối tiếp)") }.compactMap { byID[$0.itemID]?.name }
                     print("repeated names: \(names.count - Set(names).count)")
                     for l in lanes {
                         guard let w = l.why else { print("  (no why) \(l.itemID)"); continue }
                         let anchor = w.anchorLabel.map { "\($0) @ \(String(format: "%.2f", w.anchorTime ?? 0)) (\(Int((w.anchorStrength ?? 0) * 100))%)" } ?? (w.isBed ? "bed" : "NO ANCHOR")
-                        print(String(format: "  %6.2fs  %-10@ %-34@ rank %d/%d  match=[%@]  anchor=%@  alts=%d", w.hitTime, w.role as NSString,
+                        print(String(format: "  %6.2fs  %-10@ %-34@ rank %d/%d  match=[%@]  anchor=%@  alts=%d  vol=%d%%  speech=%.1fs", w.hitTime, w.role as NSString,
                                      (byID[l.itemID]?.name ?? l.itemID) as NSString, w.rank, w.poolSize,
-                                     w.matchedTags.joined(separator: ",") as NSString, anchor as NSString, w.alternatives.count))
+                                     w.matchedTags.joined(separator: ",") as NSString, anchor as NSString, w.alternatives.count,
+                                     Int(l.volume * 100), w.overSpeech))
                     }
                 } catch {
                     print("explain-test error: \(error)")
@@ -130,6 +133,9 @@ enum SelfTest {
         if let i = args.firstIndex(of: "--aiedit-test"), i + 2 < args.count {
             let command = args[i + 1]
             let urls = args[(i + 2)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            // Read the LUT list here, on the main thread: the main thread blocks on `sem` below,
+            // so a MainActor hop from inside the Task would never run.
+            let luts = MainActor.assumeIsolated { LUTLibrary.shared.items }
             let sem = DispatchSemaphore(value: 0)
             Task {
                 do {
@@ -140,7 +146,6 @@ enum SelfTest {
                         print(String(format: "F%d %@ %.2fs shots=%d", k + 1, u.lastPathComponent as NSString, a.duration, a.shots.count))
                         print("   loudness: " + AIEditPlanner.loudnessCurve(a))
                     }
-                    let luts = await MainActor.run { LUTLibrary.shared.items }
                     print("luts: \(luts.count)")
                     let off = AIEditPlanner.planOffline(command: command, footage: footage, luts: luts)
                     print("offline: \(off.reply)")

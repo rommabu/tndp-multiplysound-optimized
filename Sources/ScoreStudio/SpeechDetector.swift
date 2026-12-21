@@ -84,3 +84,39 @@ extension VideoAnalysis {
 
     var speechTotal: Double { speechRanges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) } }
 }
+
+/// Keeps added sound under the dialogue: beds and music that run over speech are capped low,
+/// and hits/whooshes that land on a spoken line are turned down. Runs after every engine.
+enum SpeechGuard {
+    static let bedCap: Float = 0.32
+    static let accentCap: Float = 0.55
+
+    static func apply(_ lanes: [StackLane], analysis a: VideoAnalysis, items: [SoundItem]) -> [StackLane] {
+        guard !a.speechRanges.isEmpty else { return lanes }
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        return lanes.map { lane in
+            guard let it = byID[lane.itemID] else { return lane }
+            let len = lane.effectiveLength(fileDuration: it.duration)
+            guard len > 0 else { return lane }
+            let role = SoundRole.of(it)
+            let isBed = role == .pad || role == .melody || role == .rhythm || role == .drumLoop
+                || (role == .texture && len >= 4)
+            var l = lane
+            if isBed {
+                let share = a.speechOverlap(l.offset, l.offset + len) / len
+                guard share > 0.3, l.volume > bedCap else { return lane }
+                l.volume = bedCap
+            } else {
+                // The loud part of an accent: a riser peaks at its end, the rest hit near their start.
+                let (s, e) = role == .riser ? (l.offset + len - 1.0, l.offset + len + 0.3) : (l.offset, l.offset + min(len, 1.5))
+                guard a.speechOverlap(s, e) > 0.25 else { return lane }
+                let v = min(l.volume * 0.7, accentCap)
+                guard v < l.volume else { return lane }
+                l.volume = v
+            }
+            let tag = "(hạ nhỏ vì trùng lời thoại)"
+            if !(l.note ?? "").contains(tag) { l.note = ((l.note ?? "") + " " + tag).trimmingCharacters(in: .whitespaces) }
+            return l
+        }
+    }
+}

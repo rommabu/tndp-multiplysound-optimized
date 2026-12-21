@@ -882,8 +882,19 @@ enum VideoSFXComposer {
         // Pick top events while maintaining minimum spacing so sounds don't pile up muddy
         let minSpacing = req.density == .cinematic ? 0.65 : (req.density == .balanced ? 1.1 : 1.8)
         var chosenEvents: [VideoEvent] = []
+        // On a spoken line only a title, or a very strong cut/flash, earns an accent (any accent at cinematic density),
+        // so the event budget goes to the gaps between lines.
+        func allowedOverSpeech(_ e: VideoEvent) -> Bool {
+            if req.density == .cinematic { return e.kind != .audioPeak }
+            switch e.kind {
+            case .titleCard: return true
+            case .cut, .flash: return e.strength >= 0.85
+            default: return false
+            }
+        }
         for ev in a.events.sorted(by: { eventPriority($0) > eventPriority($1) }) {
             if chosenEvents.count >= maxSyncEvents { break }
+            if a.isSpeech(at: ev.time) && !allowedOverSpeech(ev) { continue }
             if !chosenEvents.contains(where: { abs($0.time - ev.time) < minSpacing }) {
                 chosenEvents.append(ev)
             }
@@ -908,12 +919,10 @@ enum VideoSFXComposer {
 
         for ev in chosenEvents {
             // Keep accents off spoken lines unless the picture itself cuts or flashes there.
-            if a.isSpeech(at: ev.time) && req.density != .cinematic && (ev.kind == .audioPeak || ev.kind == .motionPeak) {
-                continue
-            }
+            let onSpeech = a.isSpeech(at: ev.time)
             switch ev.kind {
             case .titleCard:
-                if riserCount < maxRisers, ev.time >= 1.5,
+                if riserCount < maxRisers, !onSpeech, ev.time >= 1.5,
                    let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(6.5, ev.time)) {
                     addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.78,
                             reason: "Riser kéo căng dẫn đúng vào khung chữ/logo tại \(formatTimePrecise(ev.time)).")
@@ -925,7 +934,7 @@ enum VideoSFXComposer {
                 }
 
             case .flash:
-                if riserCount < maxRisers, ev.time >= 2.0, ev.strength > 0.65,
+                if riserCount < maxRisers, !onSpeech, ev.time >= 2.0, ev.strength > 0.65,
                    let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(5.0, ev.time)) {
                     addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.72,
                             reason: "Riser dồn vào điểm chớp sáng tại \(formatTimePrecise(ev.time)).")
@@ -938,7 +947,7 @@ enum VideoSFXComposer {
 
             case .cut:
                 if ev.strength >= 0.72 {
-                    if riserCount < maxRisers, ev.time >= 2.2,
+                    if riserCount < maxRisers, !onSpeech, ev.time >= 2.2,
                        let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(5.0, ev.time)) {
                         addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.70,
                                 reason: "Riser dẫn vào cú cắt cảnh lớn tại \(formatTimePrecise(ev.time)).")

@@ -1703,6 +1703,8 @@ final class LibraryStore: ObservableObject {
                 }
             }
 
+            // Whatever engine placed them, keep the added layers under the dialogue.
+            result.lanes = SpeechGuard.apply(result.lanes, analysis: analysis, items: lib)
             // Record what each layer is anchored to and how it ranks, for the "AI giải thích" window.
             result.lanes = LaneExplainer.annotate(result.lanes, analysis: analysis, items: lib, key: result.key,
                                                   engine: result.engine, preferUser: composeSourceMode != .addedOnly)
