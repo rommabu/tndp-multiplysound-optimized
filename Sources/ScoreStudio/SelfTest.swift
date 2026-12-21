@@ -341,6 +341,64 @@ enum SelfTest {
             }
             exit(0)
         }
+        // `ScoreStudio --profile-test [dir]`: checks the peak/level measurement on synthetic files with a known peak,
+        // then prints the profile of every audio file in `dir` (optional).
+        if let i = args.firstIndex(of: "--profile-test") {
+            var ok = true
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("profile-test", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            // (file length, peak time, gain): an impact 20 ms in, a whoosh peaking mid-file, a riser peaking before a 2 s tail.
+            let cases: [(String, Double, Double, Float)] = [("hit", 2.0, 0.02, 0.9), ("whoosh", 2.4, 1.1, 0.5), ("riser", 6.0, 4.0, 0.25)]
+            for (name, len, peakAt, gain) in cases {
+                let url = tmp.appendingPathComponent("\(name).wav")
+                let sr = 48000.0
+                let fmt = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 2)!
+                let n = AVAudioFrameCount(len * sr)
+                let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: n)!
+                buf.frameLength = n
+                for f in 0..<Int(n) {
+                    let t = Double(f) / sr
+                    // Envelope: rise to the peak, then decay; noise-like carrier.
+                    let env = t <= peakAt ? (peakAt > 0 ? pow(t / peakAt, 2) : 1) : exp(-(t - peakAt) * 3)
+                    let v = Float(env * sin(2 * .pi * 220 * t + sin(t * 37) * 3)) * gain
+                    buf.floatChannelData![0][f] = v; buf.floatChannelData![1][f] = v
+                }
+                try? FileManager.default.removeItem(at: url)
+                do {
+                    let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
+                    try file.write(from: buf)
+                } catch { print("write failed \(error)"); ok = false; continue }
+                guard let p = SoundProfiler.measure(url: url) else { print("\(name): measure failed"); ok = false; continue }
+                let err = abs(p.peak - peakAt)
+                print(String(format: "%@: peak %.3fs (expected %.3fs, err %.0f ms) onset %.3fs level %.1f dB samplePeak %.1f dB",
+                             name, p.peak, peakAt, err * 1000, p.onset, p.loudness, p.samplePeakDB))
+                if err > 0.03 { ok = false }
+            }
+            // Placement: a hit whose peak is 0.5 s in must start 0.5 s before the target.
+            let hitURL = tmp.appendingPathComponent("whoosh.wav")
+            let item = SoundItem(id: "t1", name: "Test Hit", rawName: "Test Hit", pack: "T", categoryID: "T/Hits", category: "Hits", subcategory: nil, order: 1, categoryOrder: 1, tonality: .atonal, bpm: nil, isOneShot: true, variants: [:], singleURL: hitURL, duration: 2.4, sampleRate: 48000)
+            if let p = SoundProfiler.shared.profile(item) {
+                let al = VideoSFXComposer.alignOffset(for: item, targetTime: 5.0, alignment: "hit_at_start", requestedLength: 2.4, videoDuration: 20)
+                print(String(format: "placement: target 5.000s → file starts %.3fs, peak lands %.3fs, gain %+.1f dB",
+                             al.offset, al.offset + p.peak, 20 * log10(Double(SoundProfiler.shared.levelGain(item)))))
+                if abs(al.offset + p.peak - 5.0) > 0.011 { ok = false }
+            } else { ok = false }
+            if i + 1 < args.count {
+                let dir = URL(fileURLWithPath: args[i + 1])
+                let exts: Set<String> = ["wav", "aif", "aiff", "mp3", "m4a", "caf", "flac"]
+                let files = (FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+                    .filter { exts.contains($0.pathExtension.lowercased()) }.prefix(40)
+                let t0 = Date()
+                for f in files {
+                    if let p = SoundProfiler.measure(url: f) {
+                        print(String(format: "  %6.2fs peak  %6.1f dB  %@", p.peak, p.loudness, f.lastPathComponent))
+                    }
+                }
+                print(String(format: "measured %d files in %.2fs", files.count, Date().timeIntervalSince(t0)))
+            }
+            print(ok ? "PROFILE TEST PASS" : "PROFILE TEST FAIL")
+            exit(ok ? 0 : 1)
+        }
         if args.contains("--quota-test") {
             let sample = """
             {"error":{"code":429,"message":"You exceeded your current quota. Please retry in 23.5s.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests","quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"250"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"23s"}]}}

@@ -317,6 +317,8 @@ final class LibraryStore: ObservableObject {
     private func applyScan(_ scanned: [SoundItem]) {
         allItems = scanned
         isScanning = false
+        // Measure every sound's peak and level in the background so AI placement is instant later.
+        SoundProfiler.shared.warmInBackground(scanned)
         lastScanDate = Date()
         applyVisibility()
     }
@@ -1768,7 +1770,9 @@ final class LibraryStore: ObservableObject {
             let len = lane.effectiveLength(fileDuration: it.duration)
             return FCPXMLExporter.Clip(url: r.url, name: it.name, offset: lane.offset, length: len,
                                        fileDuration: it.duration, volume: lane.volume,
-                                       fadeIn: lane.fadeIn ?? 0, fadeOut: lane.fadeOut ?? 0)
+                                       fadeIn: lane.fadeIn ?? 0, fadeOut: lane.fadeOut ?? 0,
+                                       note: lane.note,
+                                       syncPoint: SoundRole.of(it).isBed ? nil : SoundProfiler.shared.cached(it)?.peak)
         }
         guard !clips.isEmpty || videoURL != nil else { showToast("Stack đang trống"); return }
         let panel = NSSavePanel()

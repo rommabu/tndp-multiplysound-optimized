@@ -1249,7 +1249,7 @@ struct QuickInsertSFXPopover: View {
                         var lane = StackLane(
                             itemID: it.id,
                             offset: (aligned.offset * 100).rounded() / 100,
-                            volume: 0.82,
+                            volume: min(1.2, 0.82 * SoundProfiler.shared.levelGain(it)),
                             length: aligned.length,
                             fadeIn: aligned.fadeIn,
                             fadeOut: aligned.fadeOut,

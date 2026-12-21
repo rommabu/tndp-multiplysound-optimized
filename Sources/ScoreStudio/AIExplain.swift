@@ -63,7 +63,12 @@ enum LaneExplainer {
 
     static func keyPoint(of lane: StackLane, item: SoundItem) -> Double {
         let len = lane.effectiveLength(fileDuration: item.duration)
-        switch SoundRole.of(item) {
+        let role = SoundRole.of(item)
+        // With a measurement, the key point is the file's real loudest moment (inside the part that plays).
+        if !role.isBed, let p = SoundProfiler.shared.cached(item), p.loudness > -90 {
+            return lane.offset + min(p.peak, len)
+        }
+        switch role {
         case .riser: return lane.offset + len
         case .transition: return lane.offset + min(1.15, len * 0.45)
         default: return lane.offset
@@ -245,7 +250,7 @@ struct AIExplainSheet: View {
                 let anchored = store.stack.filter { $0.why?.anchorKind != nil }.count
                 Text(signalSummary(va))
                     .font(.callout)
-                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục; app chưa nghe nội dung file.")
+                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục; app đo điểm to nhất và độ to của từng file để đặt đúng khung hình và cân âm lượng.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Chưa có phân tích video.").foregroundStyle(.secondary)
@@ -339,6 +344,11 @@ struct AIExplainSheet: View {
                         Text("Nhóm \(w.role), nhãn đoán từ tên file: \(w.soundTags.isEmpty ? "không có" : w.soundTags.joined(separator: ", "))")
                         Text(w.matchedTags.isEmpty ? "Không trùng nhãn nào với cảnh." : "Trùng với cảnh: \(w.matchedTags.joined(separator: ", "))")
                             .foregroundStyle(w.matchedTags.isEmpty ? .orange : .green)
+                        if let it, let p = SoundProfiler.shared.cached(it), p.loudness > -90 {
+                            Text("Đo được: điểm to nhất ở giây \(String(format: "%.2f", p.peak)) của file, độ to \(Int(p.loudness.rounded())) dB. "
+                                 + "App đặt điểm này vào mốc và chỉnh âm lượng \(String(format: "%+.1f", 20 * log10(Double(SoundProfiler.shared.levelGain(it))))) dB cho đều với các file khác.")
+                                .foregroundStyle(.secondary)
+                        }
                         Text(w.keyFit)
                         if w.fromUserLibrary { Text("Lấy từ thư viện của bạn.") }
                         Text("Hạng \(w.rank)/\(w.poolSize) trong nhóm \(w.role) theo độ khớp nhãn.")
