@@ -248,7 +248,7 @@ struct AIExplainSheet: View {
                 let anchored = store.stack.filter { $0.why?.anchorKind != nil }.count
                 Text(signalSummary(va))
                     .font(.callout)
-                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục.")
+                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục; app chưa nghe nội dung file.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Chưa có phân tích video.").foregroundStyle(.secondary)
