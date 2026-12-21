@@ -95,6 +95,8 @@ struct VideoAnalysis {
     let filmstrip: [VideoThumbnail]
     let dominantViTags: [String]
     let overviewSummary: String
+    /// Where someone is talking in the original audio (Apple SoundAnalysis).
+    var speechRanges: [ClosedRange<Double>] = []
 
     var cutTimes: [Double] {
         events.filter { $0.kind == .cut }.map(\.time)
@@ -304,6 +306,7 @@ enum VideoAnalyzer {
 
         // Audio analysis
         var audioPeaks: [Float] = []
+        var speech: [ClosedRange<Double>] = []
         var meanRMS: Double = 0
         var detectedKey: MusicalKey? = nil
         var detectedBPM: Int? = nil
@@ -312,6 +315,8 @@ enum VideoAnalyzer {
             progress?("Đang phân tích âm thanh gốc của video…", 0.85)
             let audioRes = analyzeAudioTrack(asset: asset, audioTracks: aTracks, duration: duration)
             audioPeaks = audioRes.peaks
+            progress?("Đang tìm đoạn có lời thoại…", 0.9)
+            speech = SpeechDetector.detect(asset: asset, audioTracks: aTracks)
             meanRMS = audioRes.meanRMS
             detectedKey = audioRes.key
             detectedBPM = audioRes.bpm
@@ -341,6 +346,8 @@ enum VideoAnalyzer {
         if titleCount > 0 { summaryParts.append("\(titleCount) cảnh tiêu đề/logo") }
         if !dominantViTags.isEmpty { summaryParts.append("bối cảnh: \(dominantViTags.prefix(4).joined(separator: ", "))") }
         if let k = detectedKey { summaryParts.append("âm gốc nghiêng tông \(k.shortName)") }
+        let speechSecs = speech.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+        if speechSecs > 0.5 { summaryParts.append(String(format: "có thoại %.0fs", speechSecs)) }
 
         progress?("Hoàn tất nhận dạng video!", 1.0)
         return VideoAnalysis(
@@ -358,7 +365,8 @@ enum VideoAnalyzer {
             shots: shots,
             filmstrip: filmstrip,
             dominantViTags: dominantViTags,
-            overviewSummary: summaryParts.joined(separator: " · ")
+            overviewSummary: summaryParts.joined(separator: " · "),
+            speechRanges: speech
         )
     }
 

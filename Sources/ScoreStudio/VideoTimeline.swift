@@ -19,9 +19,13 @@ struct VideoClip: Identifiable, Codable, Hashable {
     var sourceEnd: Double
     /// Full length of the source file (upper bound for trimming).
     var sourceDuration: Double
+    /// Colour look (LUTLibrary id) and how strongly it is applied, 0…1.
+    var lutID: String? = nil
+    var lutIntensity: Double = 1
 
     var length: Double { max(0, sourceEnd - sourceStart) }
     var name: String { url.deletingPathExtension().lastPathComponent }
+    var withoutLUT: VideoClip { var c = self; c.lutID = nil; return c }
     var isUntrimmed: Bool { sourceStart < 0.001 && sourceEnd > sourceDuration - 0.001 }
 
     static let minLength = 0.2
@@ -91,7 +95,15 @@ enum VideoTimelineBuilder {
     /// Where each clip sits and how its frame is turned upright; enough to render at any size.
     struct Layout {
         let trackID: CMPersistentTrackID
-        let segments: [(range: CMTimeRange, transform: CGAffineTransform, orientedSize: CGSize)]
+        struct Segment {
+            let range: CMTimeRange
+            let transform: CGAffineTransform
+            let orientedSize: CGSize
+            let sourceSize: CGSize
+            let lutID: String?
+            let lutIntensity: Double
+        }
+        let segments: [Segment]
         let renderSize: CGSize
         let fps: Double
 
@@ -100,14 +112,29 @@ enum VideoTimelineBuilder {
             let k = maxWidth.map { min(1, $0 / max(1, renderSize.width)) } ?? 1
             let out = CGSize(width: max(2, (renderSize.width * k / 2).rounded() * 2),
                              height: max(2, (renderSize.height * k / 2).rounded() * 2))
-            let instructions: [AVMutableVideoCompositionInstruction] = segments.map { seg in
+            func fit(_ seg: Segment) -> CGAffineTransform {
                 let scale = min(out.width / max(1, seg.orientedSize.width),
                                 out.height / max(1, seg.orientedSize.height))
                 let dx = (out.width - seg.orientedSize.width * scale) / 2
                 let dy = (out.height - seg.orientedSize.height * scale) / 2
-                let t = seg.transform
+                return seg.transform
                     .concatenating(CGAffineTransform(scaleX: scale, y: scale))
                     .concatenating(CGAffineTransform(translationX: dx, y: dy))
+            }
+            // Any clip with a LUT: the custom compositor places and grades every frame.
+            if segments.contains(where: { $0.lutID != nil }) {
+                let vc = AVMutableVideoComposition()
+                vc.customVideoCompositorClass = LUTCompositor.self
+                vc.renderSize = out
+                vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(fps.rounded()))))
+                vc.instructions = segments.map { seg in
+                    LUTInstruction(timeRange: seg.range, trackID: trackID, transform: fit(seg), sourceSize: seg.sourceSize,
+                                   renderSize: out, lutID: seg.lutID, intensity: seg.lutIntensity)
+                }
+                return vc
+            }
+            let instructions: [AVMutableVideoCompositionInstruction] = segments.map { seg in
+                let t = fit(seg)
                 let layer = AVMutableVideoCompositionLayerInstruction()
                 layer.trackID = trackID
                 layer.setTransform(t, at: seg.range.start)
@@ -148,7 +175,7 @@ enum VideoTimelineBuilder {
     static func build(_ clips: [VideoClip]) async throws -> Built {
         guard !clips.isEmpty else { throw BuildError.empty }
 
-        if clips.count == 1, clips[0].isUntrimmed {
+        if clips.count == 1, clips[0].isUntrimmed, clips[0].lutID == nil {
             let asset = AVURLAsset(url: clips[0].url)
             let fps = Double((try? await asset.loadTracks(withMediaType: .video).first?.load(.nominalFrameRate)) ?? 30)
             return Built(asset: asset, videoComposition: nil, layout: nil, renderSize: .zero, fps: fps > 1 ? fps : 30)
@@ -160,7 +187,7 @@ enum VideoTimelineBuilder {
         }
         var aTrack: AVMutableCompositionTrack? = nil
 
-        struct Segment { let range: CMTimeRange; let transform: CGAffineTransform; let orientedSize: CGSize }
+        typealias Segment = Layout.Segment
         var segments: [Segment] = []
         var renderSize: CGSize = .zero
         var fps: Double = 30
@@ -199,14 +226,14 @@ enum VideoTimelineBuilder {
             let box = CGRect(origin: .zero, size: nat).applying(pref)
             let normalized = pref.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY))
             segments.append(Segment(range: CMTimeRange(start: cursor, duration: srcRange.duration),
-                                    transform: normalized, orientedSize: size))
+                                    transform: normalized, orientedSize: size, sourceSize: nat,
+                                    lutID: clip.lutID, lutIntensity: clip.lutIntensity))
             cursor = cursor + srcRange.duration
         }
 
         renderSize = CGSize(width: max(2, (renderSize.width / 2).rounded() * 2),
                             height: max(2, (renderSize.height / 2).rounded() * 2))
-        let layout = Layout(trackID: vTrack.trackID, segments: segments.map { ($0.range, $0.transform, $0.orientedSize) },
-                            renderSize: renderSize, fps: fps)
+        let layout = Layout(trackID: vTrack.trackID, segments: segments, renderSize: renderSize, fps: fps)
         let vc = layout.videoComposition()
 
         return Built(asset: comp.copy() as! AVComposition, videoComposition: vc, layout: layout, renderSize: renderSize, fps: fps)
@@ -294,7 +321,7 @@ struct VideoClipTrack: View {
                 .strokeBorder(selected ? Color.white : col.opacity(0.9), lineWidth: selected ? 2 : 1)
             if w > 44 {
                 HStack(spacing: 4) {
-                    Image(systemName: "film").font(.system(size: 9, weight: .bold))
+                    Image(systemName: clip.lutID == nil ? "film" : "camera.filters").font(.system(size: 9, weight: .bold))
                     Text(clip.name).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 2)
                     if w > 120 {

@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import AVFoundation
 
 /// Command-line diagnostics: `ScoreStudio --scan <dir>` / `--detect <file>` / `--render <dir> <out.wav>`
@@ -101,15 +102,23 @@ enum SelfTest {
                     let analysis = try await VideoAnalyzer.analyze(url: videoURL)
                     let req = VideoSFXRequest(analysis: analysis, mode: .sfxAndAmbience, density: .balanced, hint: "", forcedKey: nil, preferAddedLibraries: true, seed: 7)
                     let arr = VideoSFXComposer.composeOffline(req, items: items)
-                    let lanes = LaneExplainer.annotate(arr.lanes, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
+                    let guarded = SpeechGuard.apply(arr.lanes, analysis: analysis, items: items)
+                    let lanes = LaneExplainer.annotate(guarded, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
                     let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                     print("items=\(items.count) lanes=\(lanes.count) key=\(arr.key.shortName)")
+                    print("speech: " + (analysis.speechRanges.isEmpty ? "none" : analysis.speechRanges.map { String(format: "%.1f–%.1f", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")))
+                    let rp = VideoSFXComposer.relevantPool(items, req: req)
+                    print("relevant pool: \(rp.count) of \(items.count); roles: " + Dictionary(grouping: rp, by: { SoundRole.of($0).viLabel }).map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " "))
+                    // A bed laid in back-to-back segments ("(nối tiếp)") is one sound, not a repeat.
+                    let names = lanes.filter { !($0.note ?? "").hasPrefix("(nối tiếp)") }.compactMap { byID[$0.itemID]?.name }
+                    print("repeated names: \(names.count - Set(names).count)")
                     for l in lanes {
                         guard let w = l.why else { print("  (no why) \(l.itemID)"); continue }
                         let anchor = w.anchorLabel.map { "\($0) @ \(String(format: "%.2f", w.anchorTime ?? 0)) (\(Int((w.anchorStrength ?? 0) * 100))%)" } ?? (w.isBed ? "bed" : "NO ANCHOR")
-                        print(String(format: "  %6.2fs  %-10@ %-34@ rank %d/%d  match=[%@]  anchor=%@  alts=%d", w.hitTime, w.role as NSString,
+                        print(String(format: "  %6.2fs  %-10@ %-34@ rank %d/%d  match=[%@]  anchor=%@  alts=%d  vol=%d%%  speech=%.1fs", w.hitTime, w.role as NSString,
                                      (byID[l.itemID]?.name ?? l.itemID) as NSString, w.rank, w.poolSize,
-                                     w.matchedTags.joined(separator: ",") as NSString, anchor as NSString, w.alternatives.count))
+                                     w.matchedTags.joined(separator: ",") as NSString, anchor as NSString, w.alternatives.count,
+                                     Int(l.volume * 100), w.overSpeech))
                     }
                 } catch {
                     print("explain-test error: \(error)")
@@ -124,6 +133,9 @@ enum SelfTest {
         if let i = args.firstIndex(of: "--aiedit-test"), i + 2 < args.count {
             let command = args[i + 1]
             let urls = args[(i + 2)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
+            // Read the LUT list here, on the main thread: the main thread blocks on `sem` below,
+            // so a MainActor hop from inside the Task would never run.
+            let luts = MainActor.assumeIsolated { LUTLibrary.shared.items }
             let sem = DispatchSemaphore(value: 0)
             Task {
                 do {
@@ -134,20 +146,80 @@ enum SelfTest {
                         print(String(format: "F%d %@ %.2fs shots=%d", k + 1, u.lastPathComponent as NSString, a.duration, a.shots.count))
                         print("   loudness: " + AIEditPlanner.loudnessCurve(a))
                     }
-                    let off = AIEditPlanner.planOffline(command: command, footage: footage)
+                    print("luts: \(luts.count)")
+                    let off = AIEditPlanner.planOffline(command: command, footage: footage, luts: luts)
                     print("offline: \(off.reply)")
-                    for c in off.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                    for c in off.clips { print(String(format: "   %@ %.2f–%.2f lut=%@ %.0f%%  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, (c.clip.lutID ?? "-") as NSString, c.clip.lutIntensity * 100, c.reason as NSString)) }
                     if let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") {
                         let t0 = Date()
-                        let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [],
+                        let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [], luts: luts,
                                                                           client: ClaudeCodeClient(executable: exe, model: "sonnet"))
                         print(String(format: "claude (%.1fs): ", Date().timeIntervalSince(t0)) + plan.reply)
-                        for c in plan.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                        for c in plan.clips { print(String(format: "   %@ %.2f–%.2f lut=%@ %.0f%%  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, (c.clip.lutID ?? "-") as NSString, c.clip.lutIntensity * 100, c.reason as NSString)) }
                     } else {
                         print("claude: not installed, skipped")
                     }
                 } catch {
                     print("aiedit-test error: \(error)")
+                    exit(1)
+                }
+                sem.signal()
+            }
+            sem.wait()
+            exit(0)
+        }
+        // `ScoreStudio --lut-test <video> [file.cube]`: parse cubes, export a 2-clip timeline graded with LUTs,
+        // and compare the mean colour of graded vs plain frames.
+        if let i = args.firstIndex(of: "--lut-test"), i + 1 < args.count {
+            let video = URL(fileURLWithPath: args[i + 1])
+            let cubePath = (i + 2 < args.count && args[i + 2].lowercased().hasSuffix(".cube")) ? args[i + 2] : nil
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    for b in LUTStore.Builtin.allCases {
+                        let c = LUTStore.cube(for: "builtin:\(b.rawValue)")
+                        print("builtin \(b.rawValue): size=\(c?.size ?? 0) bytes=\(c?.data.count ?? 0)")
+                    }
+                    if let p = cubePath {
+                        let c = LUTStore.cube(for: p)
+                        print("cube \(URL(fileURLWithPath: p).lastPathComponent): size=\(c?.size ?? 0) \(c == nil ? "PARSE FAILED" : "ok")")
+                    }
+                    let base = try await VideoTimelineBuilder.makeClip(url: video)
+                    var a = base; a.sourceEnd = base.length / 2
+                    var b = base; b.id = UUID(); b.sourceStart = a.sourceEnd
+                    a.lutID = cubePath ?? "builtin:tealOrange"; a.lutIntensity = 1
+                    b.lutID = "builtin:filmBW"; b.lutIntensity = 1
+                    func meanColor(_ built: VideoTimelineBuilder.Built, at t: Double) throws -> (Double, Double, Double) {
+                        let g = AVAssetImageGenerator(asset: built.asset)
+                        g.videoComposition = built.videoComposition
+                        g.appliesPreferredTrackTransform = true
+                        g.maximumSize = CGSize(width: 160, height: 160)
+                        g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+                        let cg = try g.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil)
+                        let rep = NSBitmapImageRep(cgImage: cg)
+                        var r = 0.0, gg = 0.0, bb = 0.0, n = 0.0
+                        for y in stride(from: 0, to: rep.pixelsHigh, by: 4) {
+                            for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
+                                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                                r += c.redComponent; gg += c.greenComponent; bb += c.blueComponent; n += 1
+                            }
+                        }
+                        return (r / max(1, n), gg / max(1, n), bb / max(1, n))
+                    }
+                    let plainA = a.withoutLUT, plainB = b.withoutLUT
+                    let graded = try await VideoTimelineBuilder.build([a, b])
+                    let plain = try await VideoTimelineBuilder.build([plainA, plainB])
+                    for t in [a.length / 2, a.length + b.length / 2] {
+                        let g = try meanColor(graded, at: t), p = try meanColor(plain, at: t)
+                        print(String(format: "t=%.2fs plain rgb=(%.3f %.3f %.3f) graded rgb=(%.3f %.3f %.3f)", t, p.0, p.1, p.2, g.0, g.1, g.2))
+                    }
+                    let out = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lut-test.mp4")
+                    try await VideoExporter.export(videoAsset: graded.asset, videoComposition: graded.videoComposition, lanes: [],
+                                                   originalVideoVolume: 1, muteOriginalVideo: false, to: out)
+                    let d = CMTimeGetSeconds(try await AVURLAsset(url: out).load(.duration))
+                    print(String(format: "exported %@ (%.2fs, source parts %.2fs)", out.path as NSString, d, a.length + b.length))
+                } catch {
+                    print("lut-test error: \(error)")
                     exit(1)
                 }
                 sem.signal()
