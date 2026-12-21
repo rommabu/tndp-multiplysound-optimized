@@ -4,7 +4,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SidebarSelection: Hashable {
-    case all, favorites, recents, stack, composer, videoSFX
+    case all, favorites, recents, stack, composer, videoSFX, aiEdit
     case category(String)
 }
 
@@ -392,7 +392,7 @@ final class LibraryStore: ObservableObject {
     var filteredItems: [SoundItem] {
         var base: [SoundItem]
         switch selection {
-        case .all, .stack, .composer, .videoSFX: base = items
+        case .all, .stack, .composer, .videoSFX, .aiEdit: base = items
         case .favorites: base = items.filter { favorites.contains($0.id) }
         case .recents: base = recents.compactMap { itemIndex[$0] }
         case .category(let c): base = items.filter { $0.categoryID == c }
@@ -423,6 +423,7 @@ final class LibraryStore: ObservableObject {
         case .stack: return "Stack"
         case .composer: return "AI Soạn nhạc"
         case .videoSFX: return "Video AI SFX"
+        case .aiEdit: return "AI Edit"
         case .category(let c): return categories.first { $0.id == c }?.name ?? "Danh mục"
         }
     }
@@ -1185,7 +1186,7 @@ final class LibraryStore: ObservableObject {
         audio.stopPreview()
         let syncVid = (selection == .videoSFX) || (selection == .stack && videoURL != nil)
         audio.syncVideoWithStack = syncVid
-        let minDur = syncVid ? (videoAnalysis?.duration ?? 0) : 0
+        let minDur = syncVid ? timelineDuration : 0
         audio.playStack(lanes: stackMixLanes(), from: from, minDuration: minDur)
     }
 
@@ -1230,8 +1231,13 @@ final class LibraryStore: ObservableObject {
 
     func loadVideo(_ url: URL, switchToStudio: Bool = true, autoComposeSFX: Bool = false) {
         videoAnalyzeTask?.cancel()
+        timelineBuildTask?.cancel()
         audio.stopStack()
         videoURL = url
+        videoClips = []
+        selectedVideoClipID = nil
+        videoTimelineUndo.removeAll()
+        timelineBuilt = nil
         videoAnalysis = nil
         videoError = nil
         isAnalyzingVideo = true
@@ -1240,10 +1246,248 @@ final class LibraryStore: ObservableObject {
         audio.loadVideo(url: url)
         if switchToStudio { selection = .videoSFX }
 
+        timelineBuildTask = Task {
+            do {
+                let clip = try await VideoTimelineBuilder.makeClip(url: url)
+                guard !Task.isCancelled else { return }
+                self.videoClips = [clip]
+                self.rebuildVideoTimeline(at: 0, analyzeAfter: 0, autoComposeSFX: autoComposeSFX, reloadPlayer: false)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingVideo = false
+                self.videoError = error.localizedDescription
+            }
+        }
+    }
+
+    func clearVideo() {
+        videoAnalyzeTask?.cancel()
+        timelineBuildTask?.cancel()
+        audio.stopStack()
+        audio.clearVideo()
+        videoURL = nil
+        videoClips = []
+        selectedVideoClipID = nil
+        videoTimelineUndo.removeAll()
+        timelineBuilt = nil
+        videoAnalysis = nil
+        videoError = nil
+        lastVideoArrangement = nil
+        isAnalyzingVideo = false
+    }
+
+    // MARK: Video timeline editing (multi-clip)
+
+    /// Clips of the Video studio timeline, played end to end.
+    @Published private(set) var videoClips: [VideoClip] = []
+    @Published var selectedVideoClipID: UUID? = nil
+    @Published private(set) var videoTimelineUndo: [(clips: [VideoClip], stack: [StackLane])] = []
+    private var timelineBuilt: VideoTimelineBuilder.Built? = nil
+    private var timelineBuildTask: Task<Void, Never>? = nil
+
+    /// Length of the edited timeline (falls back to the analysis while the first clip loads).
+    var timelineDuration: Double {
+        let d = videoClips.totalDuration
+        return d > 0 ? d : (videoAnalysis?.duration ?? 0)
+    }
+
+    func openAddVideoClipsPanel() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        p.allowsMultipleSelection = true
+        p.prompt = "Thêm vào timeline"
+        p.message = "Chọn một hoặc nhiều video để nối vào cuối timeline"
+        if p.runModal() == .OK { addVideoClips(p.urls) }
+    }
+
+    /// Appends files to the timeline (or inserts them before clip `index`).
+    func addVideoClips(_ urls: [URL], at index: Int? = nil) {
+        let vids = urls.filter { LibraryStore.isVideoFile($0) }
+        guard !vids.isEmpty else { return }
+        if videoClips.isEmpty && videoURL == nil {
+            loadVideo(vids[0], switchToStudio: true)
+            if vids.count > 1 {
+                let rest = Array(vids.dropFirst())
+                Task {
+                    // Wait for the first clip, then append the rest behind it.
+                    while self.videoClips.isEmpty && self.videoURL != nil && self.videoError == nil {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    self.addVideoClips(rest)
+                }
+            }
+            return
+        }
+        Task {
+            var made: [VideoClip] = []
+            for u in vids {
+                do { made.append(try await VideoTimelineBuilder.makeClip(url: u)) }
+                catch { self.showToast(error.localizedDescription) }
+            }
+            guard !made.isEmpty else { return }
+            var next = self.videoClips
+            let at = min(max(0, index ?? next.count), next.count)
+            next.insert(contentsOf: made, at: at)
+            self.applyVideoTimelineEdit(next, toast: "Đã thêm \(made.count) clip vào timeline")
+            self.selectedVideoClipID = made.first?.id
+        }
+    }
+
+    /// Cuts the clip under `time` in two (⌘B, like Final Cut's Blade).
+    func splitVideoClip(at time: Double) {
+        guard let i = videoClips.index(at: time) else { return }
+        let start = videoClips.startTimes[i]
+        let c = videoClips[i]
+        let local = time - start
+        guard local >= VideoClip.minLength, c.length - local >= VideoClip.minLength else {
+            showToast("Đặt đầu phát vào giữa clip để tách")
+            return
+        }
+        var a = c
+        a.sourceEnd = c.sourceStart + local
+        var b = c
+        b.id = UUID()
+        b.sourceStart = a.sourceEnd
+        var next = videoClips
+        next.replaceSubrange(i...i, with: [a, b])
+        applyVideoTimelineEdit(next, toast: "Đã tách clip tại \(formatTimePrecise(time))")
+        selectedVideoClipID = b.id
+    }
+
+    func deleteVideoClip(_ id: UUID) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        guard videoClips.count > 1 else { showToast("Timeline cần ít nhất một clip. Dùng nút đóng để bỏ video."); return }
+        var next = videoClips
+        next.remove(at: i)
+        applyVideoTimelineEdit(next, toast: "Đã xoá clip, các lớp SFX phía sau dồn theo")
+        selectedVideoClipID = next[min(i, next.count - 1)].id
+    }
+
+    func duplicateVideoClip(_ id: UUID) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var copy = videoClips[i]
+        copy.id = UUID()
+        var next = videoClips
+        next.insert(copy, at: i + 1)
+        applyVideoTimelineEdit(next, toast: "Đã nhân bản clip")
+        selectedVideoClipID = copy.id
+    }
+
+    /// Sets the played range of a clip, in source seconds.
+    func trimVideoClip(_ id: UUID, sourceStart: Double, sourceEnd: Double) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var c = videoClips[i]
+        let s = max(0, min(sourceStart, c.sourceDuration - VideoClip.minLength))
+        let e = min(c.sourceDuration, max(sourceEnd, s + VideoClip.minLength))
+        guard abs(s - c.sourceStart) > 0.001 || abs(e - c.sourceEnd) > 0.001 else { return }
+        c.sourceStart = s
+        c.sourceEnd = e
+        var next = videoClips
+        next[i] = c
+        applyVideoTimelineEdit(next, toast: nil)
+    }
+
+    /// Moves a clip so it ends up at `position` in the new order.
+    func moveVideoClip(_ id: UUID, to position: Int) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var next = videoClips
+        let c = next.remove(at: i)
+        let at = min(max(0, position), next.count)
+        guard at != i else { return }
+        next.insert(c, at: at)
+        applyVideoTimelineEdit(next, toast: "Đã đổi thứ tự clip")
+    }
+
+    func undoVideoTimelineEdit() {
+        guard let last = videoTimelineUndo.popLast() else { return }
+        audio.stopStack()
+        videoClips = last.clips
+        stack = last.stack
+        if let sel = selectedVideoClipID, !videoClips.contains(where: { $0.id == sel }) { selectedVideoClipID = nil }
+        rebuildVideoTimeline(at: min(audio.clock.stackTime, videoClips.totalDuration), analyzeAfter: 0.8)
+        showToast("Đã hoàn tác thao tác dựng")
+    }
+
+    /// Commits a new clip list. SFX layers follow the footage they sat on (a layer whose footage was
+    /// cut away is removed; layers past the end move with the end), then picture and analysis refresh.
+    private func applyVideoTimelineEdit(_ next: [VideoClip], toast: String?) {
+        guard !next.isEmpty else { return }
+        audio.stopStack()
+        let old = videoClips
+        videoTimelineUndo.append((old, stack))
+        if videoTimelineUndo.count > 50 { videoTimelineUndo.removeFirst() }
+
+        let oldTotal = old.totalDuration
+        let delta = next.totalDuration - oldTotal
+        var dropped = 0
+        var lanes: [StackLane] = []
+        for var lane in stack {
+            if lane.offset >= oldTotal - 0.0005 {
+                lane.offset = max(0, lane.offset + delta)
+            } else if let loc = old.sourceLocation(at: lane.offset),
+                      let t = next.timelineTime(clipID: loc.clip.id, url: loc.clip.url, sourceTime: loc.sourceTime) {
+                lane.offset = (t * 1000).rounded() / 1000
+            } else {
+                dropped += 1
+                continue
+            }
+            lanes.append(lane)
+        }
+        videoClips = next
+        if lanes != stack { stack = lanes }
+
+        let playhead = min(audio.clock.stackTime, max(0, next.totalDuration - 0.05))
+        rebuildVideoTimeline(at: playhead, analyzeAfter: 0.8)
+        if var msg = toast {
+            if dropped > 0 { msg += " · bỏ \(dropped) lớp SFX nằm trên đoạn đã cắt" }
+            showToast(msg)
+        } else if dropped > 0 {
+            showToast("Bỏ \(dropped) lớp SFX nằm trên đoạn đã cắt")
+        }
+    }
+
+    /// Rebuilds the composition for the current clips, reloads the player, then re-analyzes after a
+    /// short pause (so a burst of trims analyzes once).
+    private func rebuildVideoTimeline(at time: Double, analyzeAfter delay: Double,
+                                      autoComposeSFX: Bool = false, reloadPlayer: Bool = true) {
+        timelineBuildTask?.cancel()
+        videoAnalyzeTask?.cancel()
+        let clips = videoClips
+        guard !clips.isEmpty else { return }
+        videoURL = clips[0].url
+        isAnalyzingVideo = true
+        videoAnalyzeStatus = "Đang dựng lại timeline…"
+        videoAnalyzeProgress = 0.02
+
+        timelineBuildTask = Task {
+            do {
+                let built = try await VideoTimelineBuilder.build(clips)
+                guard !Task.isCancelled else { return }
+                self.timelineBuilt = built
+                if reloadPlayer {
+                    self.audio.loadVideo(asset: built.asset, videoComposition: built.videoComposition, at: time)
+                }
+                if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                guard !Task.isCancelled else { return }
+                self.analyzeVideoTimeline(built, url: clips[0].url, autoComposeSFX: autoComposeSFX)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingVideo = false
+                self.videoError = error.localizedDescription
+            }
+        }
+    }
+
+    private func analyzeVideoTimeline(_ built: VideoTimelineBuilder.Built, url: URL, autoComposeSFX: Bool) {
+        videoAnalyzeTask?.cancel()
+        let firstLoad = videoAnalysis == nil
+        let asset = built.asset
+        let small = built.smallVideoComposition(maxWidth: 384)
+        let display: CGSize? = built.layout == nil ? nil : built.renderSize
         videoAnalyzeTask = Task {
             do {
                 let res = try await Task.detached(priority: .userInitiated) {
-                    try await VideoAnalyzer.analyze(url: url) { msg, prog in
+                    try await VideoAnalyzer.analyze(asset: asset, url: url, videoComposition: small, displaySize: display) { msg, prog in
                         Task { @MainActor in
                             LibraryStore.current?.videoAnalyzeStatus = msg
                             LibraryStore.current?.videoAnalyzeProgress = prog
@@ -1255,13 +1499,15 @@ final class LibraryStore: ObservableObject {
                 self.isAnalyzingVideo = false
                 self.videoAnalyzeStatus = ""
                 self.videoAnalyzeProgress = 1.0
-                if let dk = res.detectedMusicKey, self.stack.isEmpty {
-                    self.projectKey = dk
+                if firstLoad {
+                    if let dk = res.detectedMusicKey, self.stack.isEmpty {
+                        self.projectKey = dk
+                    }
+                    if let db = res.detectedMusicBPM, self.stack.isEmpty {
+                        self.stackGridBPM = db
+                    }
+                    self.showToast("Đã nhận dạng video: \(res.shots.count) cảnh · \(res.cutTimes.count) điểm cắt")
                 }
-                if let db = res.detectedMusicBPM, self.stack.isEmpty {
-                    self.stackGridBPM = db
-                }
-                self.showToast("Đã nhận dạng video: \(res.shots.count) cảnh · \(res.cutTimes.count) điểm cắt")
                 if autoComposeSFX {
                     self.composeVideoSFX(autoplay: true)
                 }
@@ -1271,17 +1517,6 @@ final class LibraryStore: ObservableObject {
                 self.videoError = error.localizedDescription
             }
         }
-    }
-
-    func clearVideo() {
-        videoAnalyzeTask?.cancel()
-        audio.stopStack()
-        audio.clearVideo()
-        videoURL = nil
-        videoAnalysis = nil
-        videoError = nil
-        lastVideoArrangement = nil
-        isAnalyzingVideo = false
     }
 
     func composeVideoSFX(autoplay: Bool = true) {
@@ -1468,6 +1703,12 @@ final class LibraryStore: ObservableObject {
                 }
             }
 
+            // Whatever engine placed them, keep the added layers under the dialogue.
+            result.lanes = SpeechGuard.apply(result.lanes, analysis: analysis, items: lib)
+            // Record what each layer is anchored to and how it ranks, for the "AI giải thích" window.
+            result.lanes = LaneExplainer.annotate(result.lanes, analysis: analysis, items: lib, key: result.key,
+                                                  engine: result.engine, preferUser: composeSourceMode != .addedOnly)
+
             audio.stopStack()
             previousStack = stack
             if appendVideoSFXToExistingStack && !stack.isEmpty {
@@ -1502,8 +1743,10 @@ final class LibraryStore: ObservableObject {
         exportProgress = 0
         Task {
             do {
+                let built = try await VideoTimelineBuilder.build(self.videoClips)
                 try await VideoExporter.export(
-                    videoURL: vURL,
+                    videoAsset: built.asset,
+                    videoComposition: built.videoComposition,
                     lanes: lanes,
                     originalVideoVolume: origVol,
                     muteOriginalVideo: origMuted,
@@ -1538,8 +1781,11 @@ final class LibraryStore: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let videoSpine: FCPXMLExporter.VideoSpine? = {
             guard let vu = videoURL, let va = videoAnalysis else { return nil }
+            let segs = videoClips.isEmpty
+                ? [FCPXMLExporter.VideoSpine.Segment(url: vu, sourceStart: 0, length: va.duration, sourceDuration: va.duration)]
+                : videoClips.map { FCPXMLExporter.VideoSpine.Segment(url: $0.url, sourceStart: $0.sourceStart, length: $0.length, sourceDuration: $0.sourceDuration) }
             return FCPXMLExporter.VideoSpine(
-                url: vu, duration: va.duration, width: va.width, height: va.height,
+                segments: segs, width: va.width, height: va.height,
                 fps: va.fps, hasAudio: va.hasAudio,
                 volume: audio.videoMuted ? 0 : audio.videoVolume
             )

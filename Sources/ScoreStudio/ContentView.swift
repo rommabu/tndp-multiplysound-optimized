@@ -27,7 +27,9 @@ struct ContentView: View {
                     .background(Color.cyan.opacity(0.12))
                     Divider().opacity(0.3)
                 }
-                if store.selection == .videoSFX {
+                if store.selection == .aiEdit {
+                    AIEditView()
+                } else if store.selection == .videoSFX {
                     VideoStudioView()
                 } else if !store.libraryExists && store.personalRoots.isEmpty {
                     SetupView()
@@ -41,7 +43,7 @@ struct ContentView: View {
                     FilterBar()
                     SoundListView()
                 }
-                if store.selection != .videoSFX {
+                if store.selection != .videoSFX && store.selection != .aiEdit {
                     Divider().opacity(0.4)
                     ReferenceDock()
                 }
@@ -160,6 +162,7 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { store.selection }, set: { if let v = $0 { store.selection = v } })) {
             Section("Sáng tác") {
+                row(.aiEdit, "AI Edit", "wand.and.rays", Color.orange, 0, showCount: false)
                 row(.videoSFX, "Video AI SFX", "film.stack.fill", Color.cyan, store.videoURL == nil ? 0 : 1, showCount: false)
                 row(.composer, "AI Soạn nhạc", "wand.and.stars", Color.pink, store.lastArrangement == nil ? 0 : 1, showCount: false)
                 row(.stack, "Stack (xếp lớp)", "square.stack.3d.up.fill", Theme.accent, store.stack.count)

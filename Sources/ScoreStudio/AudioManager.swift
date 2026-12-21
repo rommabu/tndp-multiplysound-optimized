@@ -282,13 +282,19 @@ final class AudioManager: ObservableObject {
     // MARK: Video sync
 
     func loadVideo(url: URL) {
+        loadVideo(asset: AVURLAsset(url: url), videoComposition: nil, at: 0)
+    }
+
+    /// Plays a timeline (one file or a composition of clips) and parks it at `time`.
+    func loadVideo(asset: AVAsset, videoComposition: AVVideoComposition?, at time: Double) {
         stopStack()
-        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        let item = AVPlayerItem(asset: asset)
+        item.videoComposition = videoComposition
         videoPlayer.replaceCurrentItem(with: item)
         videoPlayer.actionAtItemEnd = .pause
         videoPlayer.volume = videoMuted ? 0 : videoVolume
         hasVideoLoaded = true
-        seekVideo(to: 0)
+        seekVideo(to: time)
     }
 
     func clearVideo() {
