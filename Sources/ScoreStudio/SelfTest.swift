@@ -140,15 +140,17 @@ enum SelfTest {
                         print(String(format: "F%d %@ %.2fs shots=%d", k + 1, u.lastPathComponent as NSString, a.duration, a.shots.count))
                         print("   loudness: " + AIEditPlanner.loudnessCurve(a))
                     }
-                    let off = AIEditPlanner.planOffline(command: command, footage: footage)
+                    let luts = await MainActor.run { LUTLibrary.shared.items }
+                    print("luts: \(luts.count)")
+                    let off = AIEditPlanner.planOffline(command: command, footage: footage, luts: luts)
                     print("offline: \(off.reply)")
                     for c in off.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
                     if let exe = ClaudeCodeClient.locate(customPath: ProcessInfo.processInfo.environment["SCORESTUDIO_CLAUDE_PATH"] ?? "") {
                         let t0 = Date()
-                        let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [],
+                        let plan = try await AIEditPlanner.planWithClaude(command: command, footage: footage, timeline: [], history: [], luts: luts,
                                                                           client: ClaudeCodeClient(executable: exe, model: "sonnet"))
                         print(String(format: "claude (%.1fs): ", Date().timeIntervalSince(t0)) + plan.reply)
-                        for c in plan.clips { print(String(format: "   %@ %.2f–%.2f  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, c.reason as NSString)) }
+                        for c in plan.clips { print(String(format: "   %@ %.2f–%.2f lut=%@ %.0f%%  %@", c.footageID as NSString, c.clip.sourceStart, c.clip.sourceEnd, (c.clip.lutID ?? "-") as NSString, c.clip.lutIntensity * 100, c.reason as NSString)) }
                     } else {
                         print("claude: not installed, skipped")
                     }
