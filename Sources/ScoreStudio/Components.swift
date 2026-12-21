@@ -568,3 +568,77 @@ func promptAPIKeyModal(title: String, message: String, placeholder: String) -> S
     }
     return nil
 }
+
+// MARK: - Layouts that give way when the window gets narrow
+
+/// A toolbar-like row that keeps its full form while it fits, then switches to a compact
+/// form (shorter labels, icons only), and as a last resort scrolls sideways instead of
+/// pushing the window wider or clipping controls off the edge.
+struct AdaptiveRow<Content: View>: View {
+    @ViewBuilder var content: (_ compact: Bool) -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            content(false)
+            content(true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                content(true).fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
+}
+
+/// Lays chips out left to right and wraps them onto new lines, like text.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, lineH: CGFloat = 0, widest: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW {
+                y += lineH + lineSpacing
+                x = 0
+                lineH = 0
+            }
+            x += s.width + spacing
+            lineH = max(lineH, s.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: proposal.width.map { min($0, widest) } ?? widest, height: y + lineH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, lineH: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX {
+                y += lineH + lineSpacing
+                x = bounds.minX
+                lineH = 0
+            }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            lineH = max(lineH, s.height)
+        }
+    }
+}
+
+/// Shows a label's title and icon, or only its icon when space is short (the title stays
+/// available to VoiceOver and as the tooltip set with `.help`).
+struct CompactLabelStyle: LabelStyle {
+    var compact: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            Label(configuration).labelStyle(.iconOnly)
+        } else {
+            Label(configuration).labelStyle(.titleAndIcon)
+        }
+    }
+}
+
+extension View {
+    func compactLabel(_ compact: Bool) -> some View { labelStyle(CompactLabelStyle(compact: compact)) }
+}

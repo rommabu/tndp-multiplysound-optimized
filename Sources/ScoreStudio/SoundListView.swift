@@ -1,8 +1,29 @@
 import SwiftUI
 
+/// How much room a sound row has, so rows can drop their least important columns
+/// (waveform first, then the pills) instead of running off the right edge.
+enum SoundRowDensity {
+    case full, medium, compact
+    init(width: CGFloat) {
+        self = width >= 760 ? .full : width >= 600 ? .medium : .compact
+    }
+}
+
+private struct SoundRowDensityKey: EnvironmentKey {
+    static let defaultValue = SoundRowDensity.full
+}
+
+extension EnvironmentValues {
+    var soundRowDensity: SoundRowDensity {
+        get { self[SoundRowDensityKey.self] }
+        set { self[SoundRowDensityKey.self] = newValue }
+    }
+}
+
 struct SoundListView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var audio: AudioManager
+    @State private var density = SoundRowDensity.full
 
     private struct Group: Identifiable {
         let id: String
@@ -61,6 +82,17 @@ struct SoundListView: View {
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
+                .environment(\.soundRowDensity, density)
+                .background {
+                    GeometryReader { g in
+                        Color.clear
+                            .onAppear { density = SoundRowDensity(width: g.size.width) }
+                            .onChange(of: g.size.width) { _, w in
+                                let d = SoundRowDensity(width: w)
+                                if d != density { density = d }
+                            }
+                    }
+                }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let it = store.item(id) { ItemMenu(item: it) }
                 } primaryAction: { ids in
@@ -134,6 +166,7 @@ struct SoundRow: View {
     let item: SoundItem
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var audio: AudioManager
+    @Environment(\.soundRowDensity) private var density
     @State private var hover = false
 
     var body: some View {
@@ -162,22 +195,27 @@ struct SoundRow: View {
                     Text(item.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            .frame(minWidth: 150, alignment: .leading)
+            .frame(minWidth: 110, alignment: .leading)
+            .layoutPriority(1)
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 5) {
-                Pill(text: item.tonality.label, color: item.tonality.color)
-                if let b = item.bpm { Pill(text: "\(b) BPM", color: .mint, systemImage: "metronome") }
-                if item.isOneShot { Pill(text: "One-shot", color: .pink) }
+            if density != .compact {
+                HStack(spacing: 5) {
+                    Pill(text: item.tonality.label, color: item.tonality.color)
+                    if let b = item.bpm { Pill(text: "\(b) BPM", color: .mint, systemImage: "metronome") }
+                    if item.isOneShot { Pill(text: "One-shot", color: .pink) }
+                }
+                .frame(width: 190, alignment: .trailing)
             }
-            .frame(width: 190, alignment: .trailing)
 
             KeyBadge(item: item, resolved: r, projectMode: store.projectKey.mode)
                 .frame(width: 58)
 
-            LivePreviewWaveform(url: r.url, color: color, barWidth: 1.6, gap: 1)
-                .frame(width: 150, height: 26)
+            if density == .full {
+                LivePreviewWaveform(url: r.url, color: color, barWidth: 1.6, gap: 1)
+                    .frame(width: 150, height: 26)
+            }
 
             Text(formatTime(item.duration))
                 .font(.system(size: 11, design: .monospaced))

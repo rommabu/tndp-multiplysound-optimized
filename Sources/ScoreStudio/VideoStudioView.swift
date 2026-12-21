@@ -232,7 +232,7 @@ struct VideoStudioView: View {
     private var topVideoAndAIDeck: some View {
         HStack(alignment: .top, spacing: 14) {
             videoMonitorColumn
-                .frame(minWidth: 380, idealWidth: 470, maxWidth: 580)
+                .frame(minWidth: 250, idealWidth: 470, maxWidth: 580)
             aiRecognitionAndControlsCard
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -317,7 +317,8 @@ struct VideoStudioView: View {
             }
 
             // Transport & Video Audio Controls
-            HStack(spacing: 8) {
+            AdaptiveRow { compact in
+            HStack(spacing: compact ? 5 : 8) {
                 Button {
                     scrub(to: 0)
                 } label: { Image(systemName: "backward.end.fill") }
@@ -337,7 +338,7 @@ struct VideoStudioView: View {
                 } label: {
                     Label(audio.isStackPlaying ? "Dừng" : "Phát",
                           systemImage: audio.isStackPlaying ? "stop.fill" : "play.fill")
-                        .frame(minWidth: 64)
+                        .frame(minWidth: compact ? 0 : 64)
                 }
                 .buttonStyle(.borderedProminent)
                 .help("Phát đồng bộ Video + các lớp Stack bên dưới (⇧⌘P)")
@@ -361,15 +362,19 @@ struct VideoStudioView: View {
                 .buttonStyle(.plain)
                 .help("Bật/tắt tiếng gốc của video")
 
-                Slider(value: $audio.videoVolume, in: 0...1)
-                    .controlSize(.mini)
-                    .frame(width: 64)
-                    .disabled(audio.videoMuted)
-                    .help("Âm lượng tiếng gốc video")
+                if !compact {
+                    Slider(value: $audio.videoVolume, in: 0...1)
+                        .controlSize(.mini)
+                        .frame(width: 64)
+                        .disabled(audio.videoMuted)
+                        .help("Âm lượng tiếng gốc video")
+                }
 
                 Spacer(minLength: 4)
 
-                Button { store.openAddVideoClipsPanel() } label: { Label("Thêm clip", systemImage: "plus.rectangle.on.rectangle") }
+                Button { store.openAddVideoClipsPanel() } label: {
+                    Label("Thêm clip", systemImage: "plus.rectangle.on.rectangle").compactLabel(compact)
+                }
                     .controlSize(.small)
                     .help("Nối thêm video vào cuối timeline")
 
@@ -382,6 +387,7 @@ struct VideoStudioView: View {
                 } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                 .buttonStyle(.plain)
                 .help("Đóng video hiện tại (giữ nguyên các lớp Stack)")
+            }
             }
         }
     }
@@ -451,7 +457,7 @@ struct VideoStudioView: View {
                     }
                 } else if let va = store.videoAnalysis {
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
+                        FlowLayout(spacing: 6, lineSpacing: 5) {
                             Pill(text: "\(va.shots.count) cảnh quay", color: videoCyan, filled: true)
                             Pill(text: "\(va.cutTimes.count) điểm cắt", color: VideoEvent.Kind.cut.color, systemImage: "scissors")
                             let mCount = va.events.filter { $0.kind == .motionPeak }.count
@@ -499,31 +505,18 @@ struct VideoStudioView: View {
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.035)))
                 }
 
-                // 2. Sound Design Mode & Density
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Kiểu ghép âm thanh").font(.caption.bold())
-                        Picker("", selection: $store.videoSFXMode) {
-                            ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Mật độ SFX").font(.caption.bold())
-                        Picker("", selection: $store.videoSFXDensity) {
-                            ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 215)
-                    }
+                // 2. Sound Design Mode & Density (side by side when there is room, stacked when not;
+                // as plain pop-up menus when even one segmented row would not fit)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { modePicker(); densityPicker() }
+                    VStack(alignment: .leading, spacing: 8) { modePicker(); densityPicker() }
+                    VStack(alignment: .leading, spacing: 8) { modePicker(menu: true); densityPicker(menu: true) }
                 }
 
                 // 3. Sound Library Source Selector + Optional Direction Note
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8, lineSpacing: 6) {
                     Text("Kho SFX/Nhạc:").font(.caption.bold())
+                        .frame(height: 22)
                     Picker("", selection: $store.composeSourceMode) {
                         ForEach(ComposeSourceMode.allCases) { m in Text(m.label).tag(m) }
                     }
@@ -543,8 +536,6 @@ struct VideoStudioView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    Spacer()
-
                     Picker("AI", selection: $store.aiEngine) {
                         ForEach(AIEngine.allCases) { e in Text(e.label).tag(e) }
                     }
@@ -555,8 +546,7 @@ struct VideoStudioView: View {
 
                 if store.composeSourceMode == .customPacks {
                     let visiblePacks = store.allPacks.filter { !store.hiddenPacks.contains($0.name) }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 5) {
+                    FlowLayout(spacing: 5, lineSpacing: 5) {
                             ForEach(visiblePacks) { p in
                                 let on = !store.composeDisabledPacks.contains(p.name)
                                 let tint = p.personal ? videoCyan : Theme.accent
@@ -574,7 +564,6 @@ struct VideoStudioView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                        }
                     }
                 }
 
@@ -583,56 +572,26 @@ struct VideoStudioView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5))
 
-                // 4. Generate CTA Row
-                HStack(spacing: 10) {
-                    Toggle("Giữ lớp cũ (chồng thêm)", isOn: $store.appendVideoSFXToExistingStack)
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                        .font(.caption)
-
-                    if let err = store.composeError {
-                        Label(err, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                    } else if store.isComposing {
-                        ComposeProgressLabel()
+                // 4. Generate CTA Row (the buttons move under the status line when narrow)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        composeStatus
+                        Spacer()
+                        composeButtons
                     }
-
-                    Spacer()
-
-                    if store.previousStack != nil && !store.isComposing {
-                        Button("Hoàn tác") { store.undoArrangement() }
-                            .controlSize(.small)
-                    }
-
-                    if store.isComposing {
-                        Button("Huỷ") { store.cancelCompose() }
-                            .controlSize(.small)
-                    }
-
-                    Button {
-                        store.composeVideoSFX(autoplay: true)
-                    } label: {
-                        HStack(spacing: 6) {
-                            if store.isComposing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "wand.and.stars")
-                            }
-                            Text(store.isComposing ? "Đang phân tích & ghép…" : "AI Phân tích & Thêm SFX")
-                                .fontWeight(.semibold)
+                    VStack(alignment: .leading, spacing: 8) {
+                        composeStatus
+                        HStack(spacing: 10) {
+                            Spacer(minLength: 0)
+                            composeButtons
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.isComposing || store.videoURL == nil)
                 }
+
 
                 if let arr = store.lastVideoArrangement {
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
+                        FlowLayout(spacing: 6, lineSpacing: 4) {
                             Text(arr.title).font(.caption.bold()).foregroundStyle(Theme.accent)
                             Pill(text: arr.engine, color: videoCyan)
                             Pill(text: "\(arr.key.shortName) · \(arr.bpm) BPM", color: .secondary)
@@ -655,6 +614,99 @@ struct VideoStudioView: View {
         .panel()
     }
 
+    private var composeStatus: some View {
+        HStack(spacing: 10) {
+            Toggle("Giữ lớp cũ (chồng thêm)", isOn: $store.appendVideoSFXToExistingStack)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.caption)
+                .fixedSize()
+
+            if let err = store.composeError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            } else if store.isComposing {
+                ComposeProgressLabel()
+            }
+        }
+    }
+
+    private var composeButtons: some View {
+        HStack(spacing: 10) {
+            if store.previousStack != nil && !store.isComposing {
+                Button("Hoàn tác") { store.undoArrangement() }
+                    .controlSize(.small)
+            }
+
+            if store.isComposing {
+                Button("Huỷ") { store.cancelCompose() }
+                    .controlSize(.small)
+            }
+
+            Button {
+                store.composeVideoSFX(autoplay: true)
+            } label: {
+                HStack(spacing: 6) {
+                    if store.isComposing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    Text(store.isComposing ? "Đang phân tích & ghép…" : "AI Phân tích & Thêm SFX")
+                        .fontWeight(.semibold)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isComposing || store.videoURL == nil)
+        }
+    }
+
+    private func modePicker(menu: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Kiểu ghép âm thanh").font(.caption.bold())
+            if menu {
+                Picker("", selection: $store.videoSFXMode) {
+                    ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            } else {
+                Picker("", selection: $store.videoSFXMode) {
+                    ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+
+    private func densityPicker(menu: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Mật độ SFX").font(.caption.bold())
+            if menu {
+                Picker("", selection: $store.videoSFXDensity) {
+                    ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            } else {
+                Picker("", selection: $store.videoSFXDensity) {
+                    ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+
     // MARK: - Bottom Deck: Synchronized Multi-Track Stack Directly Under Video
 
     private var bottomStackTimelineDeck: some View {
@@ -666,11 +718,21 @@ struct VideoStudioView: View {
     }
 
     private var timelineToolbar: some View {
-        HStack(spacing: 10) {
+        AdaptiveRow { compact in timelineToolbarRow(compact: compact) }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.black.opacity(0.24))
+    }
+
+    private func timelineToolbarRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? 7 : 10) {
             HStack(spacing: 6) {
                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(Theme.accent)
-                Text("Stack dưới Video")
-                    .font(.callout.bold())
+                if !compact {
+                    Text("Stack dưới Video")
+                        .font(.callout.bold())
+                        .fixedSize()
+                }
                 Pill(text: "\(store.stack.count) lớp", color: Theme.accent)
             }
 
@@ -678,7 +740,7 @@ struct VideoStudioView: View {
                 showQuickInsert.toggle()
             } label: {
                 LiveTime(cursor: cursor) { t in
-                    Label("Thêm SFX tại \(formatTimePrecise(t))", systemImage: "plus.circle.fill")
+                    Label(compact ? "Thêm SFX" : "Thêm SFX tại \(formatTimePrecise(t))", systemImage: "plus.circle.fill")
                         .font(.caption.weight(.semibold))
                 }
             }
@@ -695,6 +757,7 @@ struct VideoStudioView: View {
             } label: {
                 Label("Vì sao AI chọn?", systemImage: "questionmark.bubble")
                     .font(.caption.weight(.semibold))
+                    .compactLabel(compact)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -703,13 +766,13 @@ struct VideoStudioView: View {
 
             Divider().frame(height: 18)
 
-            Toggle("Bắt điểm cắt", isOn: $store.snapToVideoCuts)
+            Toggle(compact ? "Điểm cắt" : "Bắt điểm cắt", isOn: $store.snapToVideoCuts)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .font(.caption)
                 .help("Khi kéo lớp âm thanh, tự hút chính xác vào các điểm chuyển cảnh / chớp sáng của video")
 
-            Toggle("Bắt nhịp", isOn: $store.stackSnap)
+            Toggle(compact ? "Nhịp" : "Bắt nhịp", isOn: $store.stackSnap)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .font(.caption)
@@ -725,7 +788,7 @@ struct VideoStudioView: View {
             Image(systemName: "minus.magnifyingglass").font(.caption).foregroundStyle(.secondary)
             Slider(value: $pps, in: 12...180)
                 .controlSize(.small)
-                .frame(width: 82)
+                .frame(width: compact ? 60 : 82)
             Image(systemName: "plus.magnifyingglass").font(.caption).foregroundStyle(.secondary)
 
             Spacer()
@@ -740,7 +803,7 @@ struct VideoStudioView: View {
                     Button {
                         store.exportVideoWithSFX()
                     } label: {
-                        Label("Xuất Video kèm SFX…", systemImage: "film.fill")
+                        Label(compact ? "Xuất Video" : "Xuất Video kèm SFX…", systemImage: "film.fill")
                             .fontWeight(.medium)
                     }
                     .buttonStyle(.borderedProminent)
@@ -750,14 +813,15 @@ struct VideoStudioView: View {
                     .help("Xuất ra file Video MP4/MOV đã ghép hoàn chỉnh các lớp SFX & nhạc")
                 }
 
-                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film") }
+                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film").compactLabel(compact) }
                     .controlSize(.small)
                     .disabled(store.stack.isEmpty && store.videoURL == nil)
                     .help("Xuất timeline (gồm cả video + từng lớp SFX riêng lẻ) sang Final Cut Pro / DaVinci Resolve")
 
-                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up") }
+                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up").compactLabel(compact) }
                     .controlSize(.small)
                     .disabled(store.stack.isEmpty)
+                    .help("Xuất WAV")
             }
 
             Menu {
@@ -780,9 +844,6 @@ struct VideoStudioView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color.black.opacity(0.24))
     }
 
     // MARK: - Clip editing (split / delete / undo)

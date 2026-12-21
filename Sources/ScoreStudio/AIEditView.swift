@@ -10,15 +10,15 @@ struct AIEditView: View {
     var body: some View {
         HSplitView {
             footageBin
-                .frame(minWidth: 210, idealWidth: 250, maxWidth: 340)
+                .frame(minWidth: 150, idealWidth: 240, maxWidth: 340)
             VStack(spacing: 0) {
                 monitor
                 Divider()
                 timeline
             }
-            .frame(minWidth: 440)
+            .frame(minWidth: 300)
             chat
-                .frame(minWidth: 300, idealWidth: 360, maxWidth: 520)
+                .frame(minWidth: 240, idealWidth: 340, maxWidth: 520)
         }
         .onDisappear { session.player.pause() }
     }
@@ -103,10 +103,11 @@ struct AIEditView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            AdaptiveRow { compact in
             HStack(spacing: 8) {
                 Button { session.togglePlay() } label: {
                     Label(session.isPlaying ? "Dừng" : "Phát", systemImage: session.isPlaying ? "pause.fill" : "play.fill")
-                        .frame(minWidth: 60)
+                        .frame(minWidth: compact ? 0 : 60)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
@@ -114,10 +115,11 @@ struct AIEditView: View {
 
                 Text("\(formatTimePrecise(session.playhead)) / \(formatTimePrecise(session.duration))")
                     .font(.system(size: 11.5, design: .monospaced))
+                    .fixedSize()
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                Button { session.undo() } label: { Label("Hoàn tác", systemImage: "arrow.uturn.backward") }
+                Button { session.undo() } label: { Label("Hoàn tác", systemImage: "arrow.uturn.backward").compactLabel(compact) }
                     .keyboardShortcut("z", modifiers: [.command, .option])
                     .disabled(session.undoStack.isEmpty)
                     .help("Hoàn tác bước dựng gần nhất của AI hoặc của bạn (⌥⌘Z)")
@@ -125,9 +127,11 @@ struct AIEditView: View {
                 if session.isExporting {
                     ProgressView(value: session.exportProgress).frame(width: 80)
                 } else {
-                    Button { session.exportVideo() } label: { Label("Xuất video", systemImage: "square.and.arrow.up") }
+                    Button { session.exportVideo() } label: { Label("Xuất video", systemImage: "square.and.arrow.up").compactLabel(compact) }
                         .disabled(session.clips.isEmpty)
+                        .help("Xuất video")
                 }
+            }
             }
             .controlSize(.small)
         }
@@ -144,9 +148,11 @@ struct AIEditView: View {
                 HStack {
                     Text("Timeline").font(.caption.bold()).foregroundStyle(.secondary)
                     Text("\(session.clips.count) clip").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
+                    Spacer(minLength: 8)
                     Text("Kéo mép để cắt bớt · kéo thân để đổi thứ tự · ⌘B tách tại đầu phát")
                         .font(.caption2).foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 ZStack(alignment: .topLeading) {
                     VideoClipTrack(
@@ -186,10 +192,11 @@ struct AIEditView: View {
     private var chat: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("AI Editor", systemImage: "wand.and.rays").font(.headline)
-                Spacer()
+                Label("AI Editor", systemImage: "wand.and.rays").font(.headline).fixedSize()
+                Spacer(minLength: 6)
                 Text(store.hasClaudeCLI ? "Claude · \(store.claudeModel)" : "Offline")
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .padding(10)
             Divider()

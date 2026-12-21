@@ -108,8 +108,7 @@ struct ComposerView: View {
             }
 
             // Presets (built-in + hot Remote Config presets)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+            FlowLayout(spacing: 6, lineSpacing: 6) {
                     ForEach(presets, id: \.1) { p in
                         Button { prompt = p.2 } label: {
                             Label(p.1, systemImage: p.0).font(.system(size: 11.5, weight: .medium))
@@ -126,14 +125,15 @@ struct ComposerView: View {
                         .tint(Color.cyan)
                         .controlSize(.small)
                     }
-                }
             }
 
             // Understanding preview
             let intent = PromptParser.parse(prompt)
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6, lineSpacing: 5) {
                 Image(systemName: "brain").foregroundStyle(.secondary).font(.caption)
+                    .frame(height: 18)
                 Text("Hiểu là:").font(.caption).foregroundStyle(.secondary)
+                    .frame(height: 18)
                 ForEach(intent.matched.prefix(6), id: \.self) { m in Pill(text: m, color: Theme.accent) }
                 Pill(text: intent.mode == .minor ? "Minor" : "Major", color: intent.mode == .minor ? Tonality.minor.color : Tonality.major.color)
                 if let k = intent.explicitKey { Pill(text: "Tông \(k.shortName)", color: .orange) }
@@ -142,8 +142,8 @@ struct ComposerView: View {
 
             Divider().opacity(0.4)
 
-            // Controls
-            HStack(spacing: 18) {
+            // Controls (wrap onto more lines when the window is narrow)
+            FlowLayout(spacing: 18, lineSpacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Độ dài").font(.caption.bold())
@@ -189,7 +189,6 @@ struct ComposerView: View {
                     .frame(width: 410)
                     .onChange(of: store.aiEngine) { _, _ in inlineKeyDraft = "" }
                 }
-                Spacer()
             }
 
             sourceLibraryBar
@@ -252,14 +251,38 @@ struct ComposerView: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.08)))
             }
 
-            HStack {
-                if let e = store.composeError {
-                    Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    composeStatus
+                    Spacer()
+                    composeButtons
                 }
-                if store.isComposing {
-                    ComposeProgressLabel()
+                VStack(alignment: .leading, spacing: 10) {
+                    composeStatus
+                    HStack {
+                        Spacer(minLength: 0)
+                        composeButtons
+                    }
                 }
-                Spacer()
+            }
+        }
+        .padding(16)
+        .panel()
+    }
+
+    @ViewBuilder
+    private var composeStatus: some View {
+        if let e = store.composeError {
+            Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if store.isComposing {
+            ComposeProgressLabel()
+        }
+    }
+
+    private var composeButtons: some View {
+        HStack {
                 if store.isComposing {
                     Button("Huỷ") { store.cancelCompose() }
                 }
@@ -278,10 +301,7 @@ struct ComposerView: View {
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(store.isComposing || prompt.trimmingCharacters(in: .whitespaces).isEmpty)
                 .help("Soạn nhạc (⌘↩)")
-            }
         }
-        .padding(16)
-        .panel()
     }
 
     private var sourceLibraryBar: some View {
@@ -292,9 +312,10 @@ struct ComposerView: View {
         let addedCyan = Color.cyan
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            FlowLayout(spacing: 10, lineSpacing: 8) {
                 Label("Kho nhạc khi soạn", systemImage: "folder.fill.badge.gearshape")
                     .font(.caption.bold())
+                    .frame(height: 22)
                 Picker("", selection: $store.composeSourceMode) {
                     ForEach(ComposeSourceMode.allCases) { m in
                         Text(m.label).tag(m)
@@ -313,8 +334,6 @@ struct ComposerView: View {
                     Pill(text: "\(cands.count) âm", color: .secondary)
                 }
 
-                Spacer()
-
                 Button {
                     store.addPersonalFolder()
                 } label: {
@@ -327,8 +346,7 @@ struct ComposerView: View {
             }
 
             if store.composeSourceMode == .customPacks {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                         ForEach(visiblePacks) { p in
                             let enabled = !store.composeDisabledPacks.contains(p.name)
                             let tint: Color = p.personal ? addedCyan : Theme.accent
@@ -361,7 +379,6 @@ struct ComposerView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                    }
                 }
             } else if store.personalRoots.isEmpty {
                 HStack(spacing: 6) {
@@ -371,18 +388,17 @@ struct ComposerView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if store.composeSourceMode == .allBlend {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                         Text("Kho thêm vào đang gộp:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         ForEach(visiblePacks.filter(\.personal)) { p in
                             Pill(text: "\(p.name) (\(p.count))", color: addedCyan, systemImage: "folder.fill")
                         }
-                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08)))

@@ -1,12 +1,18 @@
 import SwiftUI
+import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var audio: AudioManager
     @ObservedObject private var updater = AppUpdater.shared
+    @State private var columns: NavigationSplitViewVisibility = .all
+    /// Set when the app (not the user) folded a column away because the window got narrow,
+    /// so it can bring it back once there is room again.
+    @State private var autoHidSidebar = false
+    @State private var autoHidInspector = false
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 320)
         } detail: {
@@ -50,9 +56,16 @@ struct ContentView: View {
             }
             .inspector(isPresented: $store.showInspector) {
                 InspectorView()
-                    .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+                    .inspectorColumnWidth(min: 270, ideal: 330, max: 460)
             }
         }
+        .background {
+            // The window's own width (the split view itself can measure wider than the
+            // window while a column is still too wide to fit).
+            WindowWidthReader { w in fitColumns(to: w) }
+        }
+        .onChange(of: store.showInspector) { _, shown in if shown { autoHidInspector = false } }
+        .onChange(of: columns) { _, c in if c != .detailOnly { autoHidSidebar = false } }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Tìm âm thanh (cello, riser, piano…)")
         .navigationTitle("TNDP x FCXPVN x Multiplysound")
         .navigationSubtitle(subtitle)
@@ -106,6 +119,27 @@ struct ContentView: View {
         }
     }
 
+    /// Folds the inspector, then the sidebar, away as the window narrows (the way Finder and
+    /// Xcode do), and brings back whatever it folded once the window is wide again. Columns the
+    /// user closed themselves stay closed.
+    private func fitColumns(to width: CGFloat) {
+        guard width > 0 else { return }
+        if width < 1150, store.showInspector {
+            store.showInspector = false
+            autoHidInspector = true
+        } else if width >= 1250, autoHidInspector, !store.showInspector {
+            store.showInspector = true
+            autoHidInspector = false
+        }
+        if width < 940, columns != .detailOnly {
+            columns = .detailOnly
+            autoHidSidebar = true
+        } else if width >= 1010, autoHidSidebar, columns == .detailOnly {
+            columns = .all
+            autoHidSidebar = false
+        }
+    }
+
     private var subtitle: String {
         if store.isScanning { return "Đang quét thư viện…" }
         let totalFiles = store.items.reduce(0) { $0 + max(1, $1.variants.count) }
@@ -128,6 +162,52 @@ struct ContentView: View {
             }
         }
         return true
+    }
+}
+
+/// Reports the width of the window the view lives in, now and on every resize.
+private struct WindowWidthReader: NSViewRepresentable {
+    let onChange: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let v = Probe()
+        v.onChange = onChange
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? Probe)?.onChange = onChange
+    }
+
+    final class Probe: NSView {
+        var onChange: ((CGFloat) -> Void)?
+        private var observer: NSObjectProtocol?
+        private var lastWidth: CGFloat = -1
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResizeNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report() }
+            }
+            DispatchQueue.main.async { [weak self] in self?.report() }
+        }
+
+        private func report() {
+            guard let w = window?.contentLayoutRect.width, w != lastWidth else { return }
+            lastWidth = w
+            onChange?(w)
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 }
 
@@ -399,75 +479,117 @@ struct KeyBar: View {
     @State private var showWheel = false
 
     var body: some View {
-        HStack(spacing: 14) {
-            Button { showWheel.toggle() } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("TÔNG DỰ ÁN").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).tracking(0.8)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(store.projectKey.shortName)
-                            .font(.system(size: 26, weight: .heavy, design: .rounded))
-                            .foregroundStyle(Theme.accent)
-                        Text(store.projectKey.camelot)
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
+        // Wide: one row. Narrower: smaller note buttons. Narrow: the mode and match
+        // controls drop to a second row instead of being cut off.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                keyButton
+                notes(width: 32)
+                modePicker
+                Spacer(minLength: 8)
+                matchControls
+            }
+            HStack(spacing: 10) {
+                keyButton
+                notes(width: 25)
+                modePicker
+                Spacer(minLength: 6)
+                matchControls
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    keyButton
+                    notes(width: 25)
                 }
-                .frame(width: 92, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .popover(isPresented: $showWheel, arrowEdge: .bottom) {
-                KeyPickerPopover().environmentObject(store).padding(18)
-            }
-            .help("Bấm để mở vòng quãng 5")
-
-            // 12 note pills
-            HStack(spacing: 3) {
-                ForEach(0..<12, id: \.self) { pc in
-                    let sel = store.projectKey.root == pc
-                    Button {
-                        withAnimation(.snappy(duration: 0.15)) { store.projectKey.root = pc }
-                    } label: {
-                        Text(PitchClass.name(pc))
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                            .frame(width: 32, height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(sel ? Theme.accent : (PitchClass.isBlack[pc] ? Color.black.opacity(0.35) : Color.white.opacity(0.08)))
-                            )
-                            .foregroundStyle(sel ? .white : .primary)
-                    }
-                    .buttonStyle(.plain)
-                    .help(PitchClass.longName(pc))
+                HStack(spacing: 10) {
+                    modePicker
+                    Spacer(minLength: 6)
+                    matchControls
                 }
             }
-
-            Picker("", selection: $store.projectKey.mode) {
-                ForEach(KeyMode.allCases) { m in Text(m.label).tag(m) }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 130)
-            .labelsHidden()
-
-            Spacer(minLength: 8)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Toggle(isOn: $store.relativeMatch) {
-                    Text("Khớp tương đối").font(.caption)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .help("Khi bật: âm Major dùng tông trưởng tương đối khi dự án ở Minor (và ngược lại) – cùng bộ nốt, không bao giờ chỏi")
-                HStack(spacing: 4) {
-                    Text("Liên quan:").font(.caption2).foregroundStyle(.secondary).fixedSize()
-                    relatedButton(store.projectKey.relative, "Tương đối")
-                    relatedButton(store.projectKey.dominant, "Át (V)")
-                    relatedButton(store.projectKey.subdominant, "Hạ át (IV)")
+            .fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) { keyButton; notes(width: 25) }
+                    HStack(spacing: 10) { modePicker; matchControls }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    private var keyButton: some View {
+        Button { showWheel.toggle() } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("TÔNG DỰ ÁN").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).tracking(0.8)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(store.projectKey.shortName)
+                        .font(.system(size: 26, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Theme.accent)
+                    Text(store.projectKey.camelot)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 92, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .popover(isPresented: $showWheel, arrowEdge: .bottom) {
+            KeyPickerPopover().environmentObject(store).padding(18)
+        }
+        .help("Bấm để mở vòng quãng 5")
+    }
+
+    // 12 note pills
+    private func notes(width: CGFloat) -> some View {
+        HStack(spacing: 3) {
+            ForEach(0..<12, id: \.self) { pc in
+                let sel = store.projectKey.root == pc
+                Button {
+                    withAnimation(.snappy(duration: 0.15)) { store.projectKey.root = pc }
+                } label: {
+                    Text(PitchClass.name(pc))
+                        .font(.system(size: width < 30 ? 11 : 12, weight: .bold, design: .rounded))
+                        .frame(width: width, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(sel ? Theme.accent : (PitchClass.isBlack[pc] ? Color.black.opacity(0.35) : Color.white.opacity(0.08)))
+                        )
+                        .foregroundStyle(sel ? .white : .primary)
+                }
+                .buttonStyle(.plain)
+                .help(PitchClass.longName(pc))
+            }
+        }
+    }
+
+    private var modePicker: some View {
+        Picker("", selection: $store.projectKey.mode) {
+            ForEach(KeyMode.allCases) { m in Text(m.label).tag(m) }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 130)
+        .labelsHidden()
+    }
+
+    private var matchControls: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Toggle(isOn: $store.relativeMatch) {
+                Text("Khớp tương đối").font(.caption).fixedSize()
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .help("Khi bật: âm Major dùng tông trưởng tương đối khi dự án ở Minor (và ngược lại) – cùng bộ nốt, không bao giờ chỏi")
+            HStack(spacing: 4) {
+                Text("Liên quan:").font(.caption2).foregroundStyle(.secondary).fixedSize()
+                relatedButton(store.projectKey.relative, "Tương đối")
+                relatedButton(store.projectKey.dominant, "Át (V)")
+                relatedButton(store.projectKey.subdominant, "Hạ át (IV)")
+            }
+        }
     }
 
     private func relatedButton(_ k: MusicalKey, _ label: String) -> some View {
@@ -483,37 +605,50 @@ struct KeyBar: View {
 struct FilterBar: View {
     @EnvironmentObject var store: LibraryStore
     var body: some View {
-        HStack(spacing: 12) {
-            Text(store.selectionTitle).font(.title3.bold())
-            Text("\(store.filteredItems.count) âm").font(.callout).foregroundStyle(.secondary)
-            Spacer()
-            Picker("Tính chất", selection: $store.tonalityFilter) {
-                ForEach(TonalityFilter.allCases) { f in Text(f.label).tag(f) }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 290)
-            .labelsHidden()
-            Menu {
-                Button("Mọi BPM") { store.bpmFilter = nil }
-                Divider()
-                ForEach(store.bpmOptions, id: \.self) { b in
-                    Button("\(b) BPM") { store.bpmFilter = b }
+        AdaptiveRow { compact in
+            HStack(spacing: compact ? 8 : 12) {
+                Text(store.selectionTitle).font(.title3.bold()).lineLimit(1)
+                Text("\(store.filteredItems.count) âm").font(.callout).foregroundStyle(.secondary).fixedSize()
+                Spacer(minLength: 8)
+                if compact {
+                    Picker("Tính chất", selection: $store.tonalityFilter) {
+                        ForEach(TonalityFilter.allCases) { f in Text(f.label).tag(f) }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .labelsHidden()
+                } else {
+                    Picker("Tính chất", selection: $store.tonalityFilter) {
+                        ForEach(TonalityFilter.allCases) { f in Text(f.label).tag(f) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 290)
+                    .labelsHidden()
                 }
-            } label: {
-                Label(store.bpmFilter.map { "\($0) BPM" } ?? "BPM", systemImage: "metronome")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            Menu {
-                Picker("Sắp xếp", selection: $store.sortOrder) {
-                    ForEach(SortOrder.allCases) { s in Text(s.label).tag(s) }
+                Menu {
+                    Button("Mọi BPM") { store.bpmFilter = nil }
+                    Divider()
+                    ForEach(store.bpmOptions, id: \.self) { b in
+                        Button("\(b) BPM") { store.bpmFilter = b }
+                    }
+                } label: {
+                    Label(store.bpmFilter.map { "\($0) BPM" } ?? "BPM", systemImage: "metronome")
                 }
-                .pickerStyle(.inline)
-            } label: {
-                Label("Sắp xếp", systemImage: "arrow.up.arrow.down")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Menu {
+                    Picker("Sắp xếp", selection: $store.sortOrder) {
+                        ForEach(SortOrder.allCases) { s in Text(s.label).tag(s) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Sắp xếp", systemImage: "arrow.up.arrow.down")
+                        .compactLabel(compact)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Sắp xếp")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
