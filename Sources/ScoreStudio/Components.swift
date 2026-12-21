@@ -339,8 +339,113 @@ extension View {
     func panel() -> some View { modifier(PanelBackground()) }
 }
 
-func fileDragProvider(_ url: URL) -> NSItemProvider {
-    NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+// MARK: - Dragging a sound file out to other apps (CapCut, Final Cut, Premiere, Resolve, Finder)
+//
+// SwiftUI's `.onDrag` with `NSItemProvider(contentsOf:)` hands the file over as a
+// file *promise*. Finder and Premiere accept promises, but CapCut and Final Cut only
+// take a plain file URL, so the drop did nothing there. This AppKit drag source puts
+// the real file URL on the pasteboard (public.file-url, plus the legacy filenames
+// type AppKit derives from it), and offers copy only, so a drop on Finder never
+// moves the file out of the library.
+
+extension View {
+    /// Lets the user drag `url` out of the app as a real file.
+    func fileDragSource(_ url: URL) -> some View {
+        background(FileDragSourceRepresentable(url: url))
+    }
+}
+
+private struct FileDragSourceRepresentable: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> FileDragSourceView {
+        let v = FileDragSourceView()
+        v.url = url
+        return v
+    }
+    func updateNSView(_ nsView: FileDragSourceView, context: Context) {
+        nsView.url = url
+    }
+}
+
+final class FileDragSourceView: NSView, NSDraggingSource {
+    var url: URL?
+
+    // One app-wide mouse monitor serves every drag source on screen. SwiftUI draws the
+    // row's content above this view, so the view itself never gets mouse events.
+    private static var sources = NSHashTable<FileDragSourceView>.weakObjects()
+    private static var monitor: Any?
+    private static weak var pressed: FileDragSourceView?
+    private static var downEvent: NSEvent?
+    private static var dragging = false
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { Self.register(self) } else { Self.sources.remove(self) }
+    }
+
+    private static func register(_ v: FileDragSourceView) {
+        sources.add(v)
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
+            handle(event)
+        }
+    }
+
+    private func contains(_ event: NSEvent) -> Bool {
+        guard let w = window, event.window === w, !isHiddenOrHasHiddenAncestor else { return false }
+        let p = convert(event.locationInWindow, from: nil)
+        return bounds.contains(p) && visibleRect.contains(p)
+    }
+
+    private static func handle(_ event: NSEvent) -> NSEvent? {
+        switch event.type {
+        case .leftMouseDown:
+            dragging = false
+            pressed = sources.allObjects.first { $0.url != nil && $0.contains(event) }
+            downEvent = pressed == nil ? nil : event
+            return event
+        case .leftMouseDragged:
+            guard !dragging, let v = pressed, let down = downEvent else { return event }
+            let dx = event.locationInWindow.x - down.locationInWindow.x
+            let dy = event.locationInWindow.y - down.locationInWindow.y
+            guard dx * dx + dy * dy >= 16 else { return event }
+            dragging = true
+            v.startDrag(with: down)
+            return nil
+        case .leftMouseUp:
+            pressed = nil
+            downEvent = nil
+            dragging = false
+            return event
+        default:
+            return event
+        }
+    }
+
+    private func startDrag(with event: NSEvent) {
+        guard let url else { return }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 48, height: 48)
+        let p = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: p.x - 24, y: p.y - 24, width: 48, height: 48), contents: icon)
+        let session = beginDraggingSession(with: [item], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        session.draggingFormation = .none
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? .copy : [.copy, .generic]
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        Self.pressed = nil
+        Self.downEvent = nil
+        Self.dragging = false
+    }
 }
 
 // MARK: - Rock-solid AppKit text field (always accepts typing, click focus, and ⌘V in sheets/scrollviews)

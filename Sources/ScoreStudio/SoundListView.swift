@@ -201,8 +201,8 @@ struct SoundRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onDrag { fileDragProvider(r.url) }
-        .help("Kéo thả thẳng vào Premiere / Resolve / Final Cut / Finder")
+        .fileDragSource(r.url)
+        .help("Kéo thả thẳng vào CapCut / Premiere / Resolve / Final Cut / Finder")
     }
 }
 
