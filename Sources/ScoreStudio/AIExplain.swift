@@ -28,6 +28,8 @@ struct LaneWhy: Codable, Hashable {
     var matchedTags: [String]
     var keyFit: String
     var fromUserLibrary: Bool
+    /// Seconds of this layer that play over detected dialogue.
+    var overSpeech: Double = 0
     /// Rank of this sound among same-role sounds by tag fit (1 = best), out of `poolSize`.
     var rank: Int
     var poolSize: Int
@@ -126,6 +128,7 @@ enum LaneExplainer {
             matchedTags: tags.intersection(wanted).sorted(),
             keyFit: keyFit(item, key: key).text,
             fromUserLibrary: item.id.hasPrefix("my:"),
+            overSpeech: a.speechOverlap(lane.offset, lane.offset + lane.effectiveLength(fileDuration: item.duration)),
             rank: min(rank, max(1, ranked.count)),
             poolSize: ranked.count,
             alternatives: Array(alts)
@@ -245,7 +248,7 @@ struct AIExplainSheet: View {
                 let anchored = store.stack.filter { $0.why?.anchorKind != nil }.count
                 Text(signalSummary(va))
                     .font(.callout)
-                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục; app chưa nghe nội dung file.")
+                Text("\(anchored)/\(store.stack.count) lớp bám đúng một mốc hình ảnh. Âm thanh được chọn theo tên file và thư mục.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Chưa có phân tích video.").foregroundStyle(.secondary)
@@ -264,6 +267,7 @@ struct AIExplainSheet: View {
         }
         if let k = va.detectedMusicKey { parts.append("tông \(k.shortName)") }
         if let b = va.detectedMusicBPM { parts.append("\(b) BPM") }
+        if va.speechTotal > 0.5 { parts.append(String(format: "có thoại %.0fs (%d đoạn)", va.speechTotal, va.speechRanges.count)) }
         return "AI nhận từ video: " + parts.joined(separator: ", ") + "."
     }
 
@@ -341,6 +345,10 @@ struct AIExplainSheet: View {
                             .foregroundStyle(w.matchedTags.isEmpty ? .orange : .green)
                         Text(w.keyFit)
                         if w.fromUserLibrary { Text("Lấy từ thư viện của bạn.") }
+                        if w.overSpeech > 0.3 {
+                            Text(String(format: "Phát đè lên lời thoại %.1fs; nên để nhỏ (hiện %d%%).", w.overSpeech, Int(lane.volume * 100)))
+                                .foregroundStyle(lane.volume > 0.45 ? .orange : .secondary)
+                        }
                         Text("Hạng \(w.rank)/\(w.poolSize) trong nhóm \(w.role) theo độ khớp nhãn.")
                             .foregroundStyle(.secondary)
                     }

@@ -360,8 +360,8 @@ enum AIEditPlanner {
 
     You receive, per footage file (id F1, F2…): duration, resolution, shots with time ranges, Apple Vision scene tags, \
     motion and brightness (0–100), on-screen text, detected cut/motion/flash/title moments, and an AUDIO LOUDNESS CURVE \
-    (one digit 0–9 per half second, 0 = silence). Use the loudness curve to find speech or sound (sustained 3–9), \
-    silence (0–1) and impacts (sudden 8–9). Keyframe images of some shots are attached.
+    (one digit 0–9 per half second, 0 = silence) and the SPEECH ranges detected on-device. Use them to keep spoken \
+    lines whole, find silence (0–1) and impacts (sudden 8–9). Keyframe images of some shots are attached.
 
     Rules:
     - Every range must lie inside its file: 0 <= start < end <= duration. Minimum clip length 0.4 s.
@@ -418,6 +418,10 @@ enum AIEditPlanner {
                 l.append("  moments: " + evs.map { String(format: "%.2f %@", $0.time, $0.kind.rawValue) }.joined(separator: "; "))
             }
             l.append("  loudness (0.5s/step): " + loudnessCurve(a))
+            if !a.speechRanges.isEmpty {
+                l.append("  speech: " + a.speechRanges.map { String(format: "%.1f–%.1f", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+                         + " (do not cut inside these unless asked)")
+            }
         }
         let byURL = Dictionary(footage.map { ($0.url, $0.id) }, uniquingKeysWith: { a, _ in a })
         if timeline.isEmpty {

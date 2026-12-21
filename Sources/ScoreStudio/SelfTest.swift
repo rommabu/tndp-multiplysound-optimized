@@ -105,6 +105,11 @@ enum SelfTest {
                     let lanes = LaneExplainer.annotate(arr.lanes, analysis: analysis, items: items, key: arr.key, engine: arr.engine, preferUser: true)
                     let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                     print("items=\(items.count) lanes=\(lanes.count) key=\(arr.key.shortName)")
+                    print("speech: " + (analysis.speechRanges.isEmpty ? "none" : analysis.speechRanges.map { String(format: "%.1f–%.1f", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")))
+                    let rp = VideoSFXComposer.relevantPool(items, req: req)
+                    print("relevant pool: \(rp.count) of \(items.count); roles: " + Dictionary(grouping: rp, by: { SoundRole.of($0).viLabel }).map { "\($0.key)=\($0.value.count)" }.sorted().joined(separator: " "))
+                    let names = lanes.compactMap { byID[$0.itemID]?.name }
+                    print("repeated names: \(names.count - Set(names).count)")
                     for l in lanes {
                         guard let w = l.why else { print("  (no why) \(l.itemID)"); continue }
                         let anchor = w.anchorLabel.map { "\($0) @ \(String(format: "%.2f", w.anchorTime ?? 0)) (\(Int((w.anchorStrength ?? 0) * 100))%)" } ?? (w.isBed ? "bed" : "NO ANCHOR")

@@ -258,6 +258,11 @@ enum VideoSFXComposer {
         } else {
             lines.append("ORIGINAL AUDIO: None (silent video)")
         }
+        if !a.speechRanges.isEmpty {
+            let list = a.speechRanges.prefix(24).map { String(format: "%.1f–%.1fs", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+            lines.append("DIALOGUE (speech detected on-device): \(list). Keep beds/music at volume ≤ 0.35 across these ranges, "
+                         + "and do not drop hits or booms on top of a spoken line unless it is also a strong cut or title.")
+        }
         if !a.dominantViTags.isEmpty {
             lines.append("DOMINANT VISUAL THEMES: \(a.dominantViTags.joined(separator: ", "))")
         }
@@ -319,7 +324,7 @@ enum VideoSFXComposer {
 
     static func composeWithGemini(_ req: VideoSFXRequest, items: [SoundItem], client: GeminiClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
 
         var parts: [[String: Any]] = []
@@ -366,7 +371,7 @@ enum VideoSFXComposer {
 
     static func composeWithDeepSeek(_ req: VideoSFXRequest, items: [SoundItem], client: DeepSeekClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
         let (text, usage) = try await client.generateJSON(
             system: effectiveSystemPrompt + jsonFormatInstruction,
@@ -379,7 +384,7 @@ enum VideoSFXComposer {
 
     static func composeWithOpenAI(_ req: VideoSFXRequest, items: [SoundItem], client: OpenAIClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
         let fullSystem = effectiveSystemPrompt + jsonFormatInstruction
 
@@ -443,7 +448,7 @@ enum VideoSFXComposer {
     /// Claude through the user's own Claude Code CLI (Claude Pro/Max plan, no API key).
     static func composeWithClaude(_ req: VideoSFXRequest, items: [SoundItem], client: ClaudeCodeClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
 
         let shotsWithImages = req.analysis.shots.filter { $0.jpegData != nil }
@@ -646,6 +651,42 @@ enum VideoSFXComposer {
 
     // MARK: - Offline Video SFX Sound Designer
 
+    /// The sounds the AI gets to see (at most 480): instead of a random sample of the library, each role
+    /// gets a share, filled mostly with the sounds whose tags best fit this video's scenes and partly at
+    /// random so results still vary between runs.
+    static func relevantPool(_ items: [SoundItem], req: VideoSFXRequest, limit: Int = 480) -> [SoundItem] {
+        guard items.count > limit else { return items }
+        let a = req.analysis
+        var wanted: [String: Int] = [:]
+        let times = [0.0] + a.events.map(\.time) + a.shots.map { ($0.start + $0.end) / 2 }
+        for t in times { for tag in desiredTags(at: t, in: a) { wanted[tag, default: 0] += 1 } }
+        let total = Double(max(1, times.count))
+        var rng = SeededRNG(seed: req.seed)
+        let preferUser = req.preferAddedLibraries && items.contains { $0.id.hasPrefix("my:") } && items.contains { !$0.id.hasPrefix("my:") }
+        func score(_ it: SoundItem) -> Double {
+            var sc = SoundTags.of(it).reduce(0.0) { $0 + Double(wanted[$1] ?? 0) / total }
+            if preferUser && it.id.hasPrefix("my:") { sc += 0.6 }
+            return sc + Double.random(in: 0..<0.15, using: &rng)
+        }
+        var byRole: [SoundRole: [SoundItem]] = [:]
+        for it in items { byRole[SoundRole.of(it), default: []].append(it) }
+        // Share per role in proportion to its size, at least 12 each when available.
+        let roles = byRole.keys.sorted { $0.rawValue < $1.rawValue }
+        var out: [SoundItem] = []
+        for r in roles {
+            let list = byRole[r]!
+            let share = max(min(12, list.count), Int(Double(limit) * Double(list.count) / Double(items.count)))
+            let ranked = list.map { ($0, score($0)) }.sorted { $0.1 > $1.1 }.map(\.0)
+            let topN = Int(Double(share) * 0.7)
+            var pick = Array(ranked.prefix(topN))
+            var rest = Array(ranked.dropFirst(topN))
+            rest.shuffle(using: &rng)
+            pick += rest.prefix(share - pick.count)
+            out += pick
+        }
+        return Array(out.prefix(limit))
+    }
+
     static func isDarkVisual(_ a: VideoAnalysis) -> Bool {
         a.shots.map(\.brightness).reduce(0, +) / Double(max(1, a.shots.count)) < 0.36
             || a.dominantViTags.contains(where: { $0.contains("đêm") || $0.contains("tối") || $0.contains("sương") || $0.contains("lửa") })
@@ -694,9 +735,13 @@ enum VideoSFXComposer {
         let key = req.forcedKey ?? a.detectedMusicKey ?? MusicalKey(root: defaultMode == .minor ? 9 : 0, mode: defaultMode)
         let bpm = a.detectedMusicBPM ?? (isActionVisual ? 120 : 95)
         let hasBothSources = pool.contains(where: { $0.id.hasPrefix("my:") }) && pool.contains(where: { !$0.id.hasPrefix("my:") })
-        let loudOrig = a.hasAudio && a.meanAudioRMS > 0.09
+        // Dialogue (measured) or a generally loud original track keeps beds down.
+        let loudOrig = (a.hasAudio && a.meanAudioRMS > 0.09) || a.speechTotal > D * 0.25
 
         var used = Set<String>()
+        // Same sound filed twice (copies in two folders) counts as used too, so picks don't repeat.
+        var usedNames = Set<String>()
+        func nameKey(_ it: SoundItem) -> String { PromptParser.fold(it.name).filter { $0.isLetter || $0.isNumber } }
 
         func isKeyOK(_ it: SoundItem) -> Bool {
             if !it.hasKeys || it.tonality == .atonal || it.tonality == .anyKey { return true }
@@ -720,7 +765,7 @@ enum VideoSFXComposer {
                 cands = pool.filter { roles.contains(SoundRole.of($0)) && isKeyOK($0) }
             }
             guard !cands.isEmpty else { return nil }
-            let fresh = cands.filter { !used.contains($0.id) }
+            let fresh = cands.filter { !used.contains($0.id) && !usedNames.contains(nameKey($0)) }
             let working = (!fresh.isEmpty || !allowReuse) ? fresh : cands
             guard !working.isEmpty else { return nil }
 
@@ -733,6 +778,7 @@ enum VideoSFXComposer {
 
             let top = ranked.prefix(min(3, ranked.count)).randomElement(using: &rng)!.0
             used.insert(top.id)
+            usedNames.insert(nameKey(top))
             return top
         }
 
@@ -861,6 +907,10 @@ enum VideoSFXComposer {
         let maxRisers = req.density == .subtle ? 1 : (req.density == .balanced ? 2 : 4)
 
         for ev in chosenEvents {
+            // Keep accents off spoken lines unless the picture itself cuts or flashes there.
+            if a.isSpeech(at: ev.time) && req.density != .cinematic && (ev.kind == .audioPeak || ev.kind == .motionPeak) {
+                continue
+            }
             switch ev.kind {
             case .titleCard:
                 if riserCount < maxRisers, ev.time >= 1.5,
