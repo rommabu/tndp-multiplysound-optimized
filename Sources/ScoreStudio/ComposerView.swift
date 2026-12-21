@@ -108,8 +108,7 @@ struct ComposerView: View {
             }
 
             // Presets (built-in + hot Remote Config presets)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+            FlowLayout(spacing: 6, lineSpacing: 6) {
                     ForEach(presets, id: \.1) { p in
                         Button { prompt = p.2 } label: {
                             Label(p.1, systemImage: p.0).font(.system(size: 11.5, weight: .medium))
@@ -126,14 +125,15 @@ struct ComposerView: View {
                         .tint(Color.cyan)
                         .controlSize(.small)
                     }
-                }
             }
 
             // Understanding preview
             let intent = PromptParser.parse(prompt)
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6, lineSpacing: 5) {
                 Image(systemName: "brain").foregroundStyle(.secondary).font(.caption)
+                    .frame(height: 18)
                 Text("Hiểu là:").font(.caption).foregroundStyle(.secondary)
+                    .frame(height: 18)
                 ForEach(intent.matched.prefix(6), id: \.self) { m in Pill(text: m, color: Theme.accent) }
                 Pill(text: intent.mode == .minor ? "Minor" : "Major", color: intent.mode == .minor ? Tonality.minor.color : Tonality.major.color)
                 if let k = intent.explicitKey { Pill(text: "Tông \(k.shortName)", color: .orange) }
@@ -142,8 +142,8 @@ struct ComposerView: View {
 
             Divider().opacity(0.4)
 
-            // Controls
-            HStack(spacing: 18) {
+            // Controls (wrap onto more lines when the window is narrow)
+            FlowLayout(spacing: 18, lineSpacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Độ dài").font(.caption.bold())
@@ -186,10 +186,9 @@ struct ComposerView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 345)
+                    .frame(width: 410)
                     .onChange(of: store.aiEngine) { _, _ in inlineKeyDraft = "" }
                 }
-                Spacer()
             }
 
             sourceLibraryBar
@@ -229,6 +228,10 @@ struct ComposerView: View {
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.08)))
+            } else if store.aiEngine == .claude && (!store.hasClaudeCLI || !store.claudeReady) {
+                ClaudeSetupHint()
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
             } else if store.aiEngine == .gemini && !store.hasGeminiKey {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Chưa có Gemini API key – dán trực tiếp vào ô dưới (hoặc copy key rồi bấm Dán & Lưu):")
@@ -248,14 +251,38 @@ struct ComposerView: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.08)))
             }
 
-            HStack {
-                if let e = store.composeError {
-                    Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    composeStatus
+                    Spacer()
+                    composeButtons
                 }
-                if store.isComposing {
-                    ComposeProgressLabel()
+                VStack(alignment: .leading, spacing: 10) {
+                    composeStatus
+                    HStack {
+                        Spacer(minLength: 0)
+                        composeButtons
+                    }
                 }
-                Spacer()
+            }
+        }
+        .padding(16)
+        .panel()
+    }
+
+    @ViewBuilder
+    private var composeStatus: some View {
+        if let e = store.composeError {
+            Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if store.isComposing {
+            ComposeProgressLabel()
+        }
+    }
+
+    private var composeButtons: some View {
+        HStack {
                 if store.isComposing {
                     Button("Huỷ") { store.cancelCompose() }
                 }
@@ -274,10 +301,7 @@ struct ComposerView: View {
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(store.isComposing || prompt.trimmingCharacters(in: .whitespaces).isEmpty)
                 .help("Soạn nhạc (⌘↩)")
-            }
         }
-        .padding(16)
-        .panel()
     }
 
     private var sourceLibraryBar: some View {
@@ -288,9 +312,10 @@ struct ComposerView: View {
         let addedCyan = Color.cyan
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            FlowLayout(spacing: 10, lineSpacing: 8) {
                 Label("Kho nhạc khi soạn", systemImage: "folder.fill.badge.gearshape")
                     .font(.caption.bold())
+                    .frame(height: 22)
                 Picker("", selection: $store.composeSourceMode) {
                     ForEach(ComposeSourceMode.allCases) { m in
                         Text(m.label).tag(m)
@@ -309,8 +334,6 @@ struct ComposerView: View {
                     Pill(text: "\(cands.count) âm", color: .secondary)
                 }
 
-                Spacer()
-
                 Button {
                     store.addPersonalFolder()
                 } label: {
@@ -323,8 +346,7 @@ struct ComposerView: View {
             }
 
             if store.composeSourceMode == .customPacks {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                         ForEach(visiblePacks) { p in
                             let enabled = !store.composeDisabledPacks.contains(p.name)
                             let tint: Color = p.personal ? addedCyan : Theme.accent
@@ -357,7 +379,6 @@ struct ComposerView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                    }
                 }
             } else if store.personalRoots.isEmpty {
                 HStack(spacing: 6) {
@@ -367,18 +388,17 @@ struct ComposerView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if store.composeSourceMode == .allBlend {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                         Text("Kho thêm vào đang gộp:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         ForEach(visiblePacks.filter(\.personal)) { p in
                             Pill(text: "\(p.name) (\(p.count))", color: addedCyan, systemImage: "folder.fill")
                         }
-                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08)))
@@ -721,7 +741,7 @@ struct AISettingsForm: View {
         let oaModels = store.openAIModels.isEmpty ? OpenAIClient.defaultModels : store.openAIModels
         let oaGreen = Color.green
         let isV4OrFlash = store.deepSeekModel.lowercased().contains("flash") || store.deepSeekModel.lowercased().contains("v4")
-        let configuredCount = (store.hasOpenAIKey ? 1 : 0) + (store.hasDeepSeekKey ? 1 : 0) + (store.hasGeminiKey ? 1 : 0)
+        let configuredCount = (store.hasOpenAIKey ? 1 : 0) + (store.hasDeepSeekKey ? 1 : 0) + (store.hasGeminiKey ? 1 : 0) + (store.hasClaudeCLI ? 1 : 0)
         VStack(alignment: .leading, spacing: 12) {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
@@ -735,12 +755,13 @@ struct AISettingsForm: View {
                             Text("Ưu tiên đầu tiên khi để Tự động:").font(.caption).foregroundStyle(.secondary)
                             Picker("", selection: $store.autoPrefer) {
                                 Text("ChatGPT").tag("openai")
+                                Text("Claude").tag("claude")
                                 Text("DeepSeek").tag("deepseek")
                                 Text("Gemini").tag("gemini")
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            .frame(width: 260)
+                            .frame(width: 330)
                         }
                     }
 
@@ -825,6 +846,8 @@ struct AISettingsForm: View {
                 }
                 .padding(6)
             }
+
+            ClaudeSettingsCard()
 
             // DeepSeek card
             GroupBox {
@@ -993,6 +1016,111 @@ struct ComposeProgressLabel: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
+        }
+    }
+}
+
+
+// MARK: - Claude (via the Claude Code CLI installed on this Mac)
+
+/// Short "how to get Claude working" box shown when Claude is picked but not usable yet.
+struct ClaudeSetupHint: View {
+    @EnvironmentObject var store: LibraryStore
+    @State private var checking = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(store.hasClaudeCLI
+                 ? "Claude Code chưa sẵn sàng – có thể chưa đăng nhập hoặc đã chạm giới hạn gói:"
+                 : "Chưa tìm thấy Claude Code trên máy – Claude dùng gói Claude Pro/Max qua Claude Code, không cần API key:")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.orange)
+            if let s = store.claudeStatus {
+                Text(s).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Text("1. Cài: mở Terminal, chạy  curl -fsSL https://claude.ai/install.sh | bash\n2. Đăng nhập: gõ  claude  rồi  /login  bằng tài khoản Claude Pro/Max\n3. Quay lại đây bấm Kiểm tra lại")
+                .font(.caption).textSelection(.enabled)
+            HStack {
+                Button(checking ? "Đang kiểm tra…" : "Kiểm tra lại") {
+                    checking = true
+                    Task { await store.verifyClaude(); checking = false }
+                }
+                .disabled(checking)
+                .controlSize(.small)
+                Link("Hướng dẫn cài Claude Code →", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                    .font(.caption)
+            }
+        }
+    }
+}
+
+struct ClaudeSettingsCard: View {
+    @EnvironmentObject var store: LibraryStore
+    @State private var showAdvanced = false
+    @State private var checking = false
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Claude (dùng Claude Code đã cài trên máy)", systemImage: "terminal.fill")
+                        .font(.headline)
+                        .foregroundStyle(Color.orange)
+                    Spacer()
+                    Link("Cài Claude Code →", destination: URL(string: "https://code.claude.com/docs/en/setup")!)
+                        .font(.caption)
+                }
+
+                Text("Không cần API key: app gọi lệnh claude trên máy bạn, dùng tài khoản Claude Pro/Max bạn đã /login trong Claude Code. Mỗi lần ghép SFX sẽ tính vào hạn mức của gói đó. Hỗ trợ cả Soạn nhạc lẫn Claude Vision (xem khung hình video).")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack {
+                    if let s = store.claudeStatus {
+                        Text(s).font(.caption)
+                            .foregroundStyle(s.hasPrefix("✓") ? Color.green : (s.hasPrefix("⚠") || s.hasPrefix("✗")) ? Color.orange : .secondary)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button(checking ? "Đang kiểm tra…" : "Kiểm tra Claude Code") {
+                        checking = true
+                        Task { await store.verifyClaude(); checking = false }
+                    }
+                    .disabled(checking)
+                    .controlSize(.small)
+                }
+
+                Picker("Model Claude", selection: $store.claudeModel) {
+                    ForEach(Array(NSOrderedSet(array: ClaudeCodeClient.defaultModels + [store.claudeModel])).compactMap { $0 as? String }.filter { !$0.isEmpty }, id: \.self) { m in
+                        Text(ClaudeCodeClient.modelLabel(m)).tag(m)
+                    }
+                }
+                .frame(maxWidth: 510)
+
+                DisclosureGroup("Tuỳ chọn nâng cao (đường dẫn lệnh claude / model tuỳ chỉnh)", isExpanded: $showAdvanced) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Lệnh claude:").font(.caption).frame(width: 80, alignment: .leading)
+                            AppKitKeyField(placeholder: "Để trống = tự tìm (~/.local/bin, Homebrew, npm…)", text: $store.claudeCLIPath,
+                                           onSubmit: { Task { await store.detectClaude() } })
+                                .frame(height: 24)
+                            if !store.claudeCLIPath.isEmpty {
+                                Button("Tự tìm") { store.claudeCLIPath = ""; Task { await store.detectClaude() } }.controlSize(.small)
+                            }
+                        }
+                        HStack {
+                            Text("Tên model:").font(.caption).frame(width: 80, alignment: .leading)
+                            AppKitKeyField(placeholder: "sonnet", text: $store.claudeModel)
+                                .frame(height: 24)
+                        }
+                        Text("Gõ  which claude  trong Terminal để xem đường dẫn. Model có thể là sonnet, opus, haiku hoặc tên đầy đủ (vd claude-sonnet-4-5).")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption)
+            }
+            .padding(6)
         }
     }
 }

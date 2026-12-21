@@ -4,7 +4,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SidebarSelection: Hashable {
-    case all, favorites, recents, stack, composer, videoSFX
+    case all, favorites, recents, stack, composer, videoSFX, aiEdit
     case category(String)
 }
 
@@ -124,7 +124,7 @@ final class LibraryStore: ObservableObject {
         stackGridBPM = defaults.object(forKey: "gridBPM") as? Int ?? 120
         stackSnap = defaults.object(forKey: "snap") as? Bool ?? true
         LibraryStore.current = self
-        if autoPrefer == "claude" { autoPrefer = "deepseek" }
+        Task { await detectClaude() }
         if !defaults.bool(forKey: "migratedDeepSeek41Flash") {
             defaults.set(true, forKey: "migratedDeepSeek41Flash")
             if deepSeekModel.isEmpty || deepSeekModel == "deepseek-chat" {
@@ -317,6 +317,8 @@ final class LibraryStore: ObservableObject {
     private func applyScan(_ scanned: [SoundItem]) {
         allItems = scanned
         isScanning = false
+        // Measure every sound's peak and level in the background so AI placement is instant later.
+        SoundProfiler.shared.warmInBackground(scanned)
         lastScanDate = Date()
         applyVisibility()
     }
@@ -392,7 +394,7 @@ final class LibraryStore: ObservableObject {
     var filteredItems: [SoundItem] {
         var base: [SoundItem]
         switch selection {
-        case .all, .stack, .composer, .videoSFX: base = items
+        case .all, .stack, .composer, .videoSFX, .aiEdit: base = items
         case .favorites: base = items.filter { favorites.contains($0.id) }
         case .recents: base = recents.compactMap { itemIndex[$0] }
         case .category(let c): base = items.filter { $0.categoryID == c }
@@ -423,6 +425,7 @@ final class LibraryStore: ObservableObject {
         case .stack: return "Stack"
         case .composer: return "AI Soạn nhạc"
         case .videoSFX: return "Video AI SFX"
+        case .aiEdit: return "AI Edit"
         case .category(let c): return categories.first { $0.id == c }?.name ?? "Danh mục"
         }
     }
@@ -564,6 +567,20 @@ final class LibraryStore: ObservableObject {
     @Published var openAIStatus: String?
     @Published var openAIQuotaOk: Bool = true
 
+    // Claude through the locally installed Claude Code CLI (uses the user's Claude Pro/Max sign-in, no API key)
+    @Published var claudeModel: String = UserDefaults.standard.string(forKey: "claudeModel") ?? "sonnet" {
+        didSet { defaults.set(claudeModel, forKey: "claudeModel") }
+    }
+    @Published var claudeCLIPath: String = UserDefaults.standard.string(forKey: "claudeCLIPath") ?? "" {
+        didSet { defaults.set(claudeCLIPath, forKey: "claudeCLIPath") }
+    }
+    /// Executable found on this Mac (nil = Claude Code not installed / not found).
+    @Published var claudeExecutable: URL?
+    @Published var claudeStatus: String?
+    /// False after Claude Code reported "not logged in" or a plan usage limit; reset on a good check.
+    @Published var claudeReady: Bool = true
+    var hasClaudeCLI: Bool { claudeExecutable != nil }
+
     @Published var geminiModel: String = UserDefaults.standard.string(forKey: "geminiModel") ?? "" {
         didSet { defaults.set(geminiModel, forKey: "geminiModel") }
     }
@@ -636,6 +653,82 @@ final class LibraryStore: ObservableObject {
         } else {
             showToast("Đã xoá ChatGPT API key")
         }
+    }
+
+    /// Look for the `claude` command (off the main thread: may ask the login shell).
+    func detectClaude() async {
+        let custom = claudeCLIPath
+        let found = await Task.detached { ClaudeCodeClient.locate(customPath: custom) }.value
+        claudeExecutable = found
+        if found == nil {
+            claudeStatus = custom.isEmpty
+                ? "Chưa tìm thấy Claude Code trên máy này"
+                : "✗ Không có lệnh claude chạy được tại \(custom)"
+        } else if claudeStatus == nil || claudeStatus?.hasPrefix("Chưa tìm thấy") == true || claudeStatus?.hasPrefix("✗") == true {
+            claudeStatus = "Đã tìm thấy Claude Code tại \(found!.path) · bấm Kiểm tra để thử đăng nhập"
+        }
+    }
+
+    /// Finds the CLI, reads its version, and sends a tiny prompt to confirm it is signed in.
+    @discardableResult
+    func verifyClaude() async -> Bool {
+        claudeStatus = "Đang tìm Claude Code…"
+        await detectClaude()
+        guard let exe = claudeExecutable else { claudeReady = false; return false }
+        let client = ClaudeCodeClient(executable: exe, model: claudeModel.isEmpty ? "sonnet" : claudeModel, timeout: 120)
+        do {
+            let v = try await client.version()
+            claudeStatus = "Claude Code \(v) · đang gửi thử 1 câu hỏi ngắn…"
+            let t0 = Date()
+            let usage = try await client.ping()
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            QuotaMonitor.shared.record(model: "claude-\(client.model)", kind: "ping", ok: true, tokens: usage, error: nil)
+            claudeReady = true
+            claudeStatus = "✓ Claude Code \(v) đã đăng nhập · \(client.model) trả lời sau \(ms) ms"
+            return true
+        } catch {
+            QuotaMonitor.shared.record(model: "claude-\(client.model)", kind: "ping", ok: false, tokens: nil, error: error)
+            claudeReady = false
+            claudeStatus = "⚠ " + ClaudeCodeError.describe(error)
+            return false
+        }
+    }
+
+    /// One Claude attempt chain (chosen model, then Sonnet as fallback). Returns nil and appends to `errors` on failure.
+    private func runClaudeAttempts(kind: String, errors: inout [String], status: (String, Bool) -> String,
+                                   _ body: (ClaudeCodeClient) async throws -> Arrangement) async -> Arrangement? {
+        if claudeExecutable == nil { await detectClaude() }
+        guard let exe = claudeExecutable else {
+            errors.append("Claude: \(ClaudeCodeError.notInstalled.localizedDescription)")
+            return nil
+        }
+        let primary = claudeModel.isEmpty ? "sonnet" : claudeModel
+        var attempts = [primary]
+        if primary != "sonnet" { attempts.append("sonnet") }
+        for (n, model) in attempts.enumerated() {
+            if Task.isCancelled { return nil }
+            composeStatus = status(model, errors.isEmpty && n == 0)
+            let client = ClaudeCodeClient(executable: exe, model: model)
+            do {
+                var r = try await body(client)
+                QuotaMonitor.shared.record(model: "claude-\(model)", kind: kind, ok: true, tokens: r.tokenUsage, error: nil)
+                claudeReady = true
+                if !errors.isEmpty {
+                    r.notice = "\(errors.joined(separator: "; ")) → đã tự chuyển sang \(r.engine)."
+                }
+                return r
+            } catch {
+                if Task.isCancelled || error is CancellationError { return nil }
+                QuotaMonitor.shared.record(model: "claude-\(model)", kind: kind, ok: false, tokens: nil, error: error)
+                switch error as? ClaudeCodeError {
+                case .notLoggedIn?, .usageLimit?, .notInstalled?: claudeReady = false
+                default: break
+                }
+                errors.append("Claude (\(model)): \(ClaudeCodeError.describe(error))")
+                if !ClaudeCodeError.isRetryableWithOtherModel(error) { return nil }
+            }
+        }
+        return nil
     }
 
     @discardableResult
@@ -828,9 +921,10 @@ final class LibraryStore: ObservableObject {
         switch aiEngine {
         case .offline: return false
         case .chatgpt: return oaReady
+        case .claude: return hasClaudeCLI && claudeReady
         case .deepseek: return dsReady
         case .gemini: return hasGeminiKey
-        case .auto: return oaReady || dsReady || hasGeminiKey
+        case .auto: return oaReady || dsReady || hasGeminiKey || (hasClaudeCLI && claudeReady)
         }
     }
 
@@ -854,17 +948,21 @@ final class LibraryStore: ObservableObject {
         let allOrder: [String]
         switch autoPrefer {
         case "openai", "chatgpt":
-            allOrder = ["openai", "deepseek", "gemini"]
+            allOrder = ["openai", "deepseek", "gemini", "claude"]
         case "gemini":
-            allOrder = ["gemini", "openai", "deepseek"]
+            allOrder = ["gemini", "openai", "deepseek", "claude"]
+        case "claude":
+            allOrder = ["claude", "openai", "deepseek", "gemini"]
         default:
-            allOrder = ["deepseek", "openai", "gemini"]
+            allOrder = ["deepseek", "openai", "gemini", "claude"]
         }
         let healthy = allOrder.filter {
             ($0 == "openai" && oaReady) || ($0 == "deepseek" && dsReady) || ($0 == "gemini" && hasGeminiKey)
+                || ($0 == "claude" && hasClaudeCLI && claudeReady)
         }
         let fallbackConfigured = allOrder.filter { p in
-            !healthy.contains(p) && ((p == "openai" && hasOpenAIKey) || (p == "deepseek" && hasDeepSeekKey))
+            !healthy.contains(p) && ((p == "openai" && hasOpenAIKey) || (p == "deepseek" && hasDeepSeekKey)
+                || (p == "claude" && hasClaudeCLI))
         }
         return healthy + fallbackConfigured
     }
@@ -873,12 +971,14 @@ final class LibraryStore: ObservableObject {
         switch aiEngine {
         case .offline: return "Offline"
         case .chatgpt: return hasOpenAIKey ? shortOpenAILabel : "ChatGPT (chưa có key)"
+        case .claude: return hasClaudeCLI ? "Claude · \(claudeModel)" : "Claude (chưa cài Claude Code)"
         case .deepseek: return hasDeepSeekKey ? shortDeepSeekLabel : "DeepSeek (chưa có key)"
         case .gemini: return hasGeminiKey ? "Gemini" : "Gemini (chưa có key)"
         case .auto:
             guard let first = activeProvidersInAutoOrder.first else { return "Offline" }
             switch first {
             case "openai": return shortOpenAILabel
+            case "claude": return "Claude · \(claudeModel)"
             case "deepseek": return shortDeepSeekLabel
             case "gemini": return "Gemini"
             default: return "Offline"
@@ -914,6 +1014,8 @@ final class LibraryStore: ObservableObject {
         case .chatgpt:
             if !oaKey.isEmpty { providers = ["openai"] }
             else { missingKeyNotice = "Chưa có ChatGPT API key – đã dùng bộ quy tắc offline." }
+        case .claude:
+            providers = ["claude"]
         case .deepseek:
             if !dsKey.isEmpty { providers = ["deepseek"] }
             else { missingKeyNotice = "Chưa có DeepSeek API key – đã dùng bộ quy tắc offline." }
@@ -969,6 +1071,12 @@ final class LibraryStore: ObservableObject {
                             errors.append("ChatGPT (\(model)): \(OpenAIError.describe(error))")
                             if !OpenAIError.isRetryableWithOtherModel(error) { break }
                         }
+                    }
+                } else if prov == "claude" {
+                    got = await runClaudeAttempts(kind: "compose", errors: &errors, status: { model, first in
+                        first ? "Đang hỏi Claude (\(model)) qua Claude Code…" : "Thử lại bằng Claude (\(model))…"
+                    }) { client in
+                        try await ClaudeComposer.compose(req, items: lib, client: client)
                     }
                 } else if prov == "deepseek" {
                     let primary = deepSeekModel.isEmpty ? "deepseek-flash" : deepSeekModel
@@ -1080,7 +1188,7 @@ final class LibraryStore: ObservableObject {
         audio.stopPreview()
         let syncVid = (selection == .videoSFX) || (selection == .stack && videoURL != nil)
         audio.syncVideoWithStack = syncVid
-        let minDur = syncVid ? (videoAnalysis?.duration ?? 0) : 0
+        let minDur = syncVid ? timelineDuration : 0
         audio.playStack(lanes: stackMixLanes(), from: from, minDuration: minDur)
     }
 
@@ -1125,8 +1233,13 @@ final class LibraryStore: ObservableObject {
 
     func loadVideo(_ url: URL, switchToStudio: Bool = true, autoComposeSFX: Bool = false) {
         videoAnalyzeTask?.cancel()
+        timelineBuildTask?.cancel()
         audio.stopStack()
         videoURL = url
+        videoClips = []
+        selectedVideoClipID = nil
+        videoTimelineUndo.removeAll()
+        timelineBuilt = nil
         videoAnalysis = nil
         videoError = nil
         isAnalyzingVideo = true
@@ -1135,10 +1248,248 @@ final class LibraryStore: ObservableObject {
         audio.loadVideo(url: url)
         if switchToStudio { selection = .videoSFX }
 
+        timelineBuildTask = Task {
+            do {
+                let clip = try await VideoTimelineBuilder.makeClip(url: url)
+                guard !Task.isCancelled else { return }
+                self.videoClips = [clip]
+                self.rebuildVideoTimeline(at: 0, analyzeAfter: 0, autoComposeSFX: autoComposeSFX, reloadPlayer: false)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingVideo = false
+                self.videoError = error.localizedDescription
+            }
+        }
+    }
+
+    func clearVideo() {
+        videoAnalyzeTask?.cancel()
+        timelineBuildTask?.cancel()
+        audio.stopStack()
+        audio.clearVideo()
+        videoURL = nil
+        videoClips = []
+        selectedVideoClipID = nil
+        videoTimelineUndo.removeAll()
+        timelineBuilt = nil
+        videoAnalysis = nil
+        videoError = nil
+        lastVideoArrangement = nil
+        isAnalyzingVideo = false
+    }
+
+    // MARK: Video timeline editing (multi-clip)
+
+    /// Clips of the Video studio timeline, played end to end.
+    @Published private(set) var videoClips: [VideoClip] = []
+    @Published var selectedVideoClipID: UUID? = nil
+    @Published private(set) var videoTimelineUndo: [(clips: [VideoClip], stack: [StackLane])] = []
+    private var timelineBuilt: VideoTimelineBuilder.Built? = nil
+    private var timelineBuildTask: Task<Void, Never>? = nil
+
+    /// Length of the edited timeline (falls back to the analysis while the first clip loads).
+    var timelineDuration: Double {
+        let d = videoClips.totalDuration
+        return d > 0 ? d : (videoAnalysis?.duration ?? 0)
+    }
+
+    func openAddVideoClipsPanel() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        p.allowsMultipleSelection = true
+        p.prompt = "Thêm vào timeline"
+        p.message = "Chọn một hoặc nhiều video để nối vào cuối timeline"
+        if p.runModal() == .OK { addVideoClips(p.urls) }
+    }
+
+    /// Appends files to the timeline (or inserts them before clip `index`).
+    func addVideoClips(_ urls: [URL], at index: Int? = nil) {
+        let vids = urls.filter { LibraryStore.isVideoFile($0) }
+        guard !vids.isEmpty else { return }
+        if videoClips.isEmpty && videoURL == nil {
+            loadVideo(vids[0], switchToStudio: true)
+            if vids.count > 1 {
+                let rest = Array(vids.dropFirst())
+                Task {
+                    // Wait for the first clip, then append the rest behind it.
+                    while self.videoClips.isEmpty && self.videoURL != nil && self.videoError == nil {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    self.addVideoClips(rest)
+                }
+            }
+            return
+        }
+        Task {
+            var made: [VideoClip] = []
+            for u in vids {
+                do { made.append(try await VideoTimelineBuilder.makeClip(url: u)) }
+                catch { self.showToast(error.localizedDescription) }
+            }
+            guard !made.isEmpty else { return }
+            var next = self.videoClips
+            let at = min(max(0, index ?? next.count), next.count)
+            next.insert(contentsOf: made, at: at)
+            self.applyVideoTimelineEdit(next, toast: "Đã thêm \(made.count) clip vào timeline")
+            self.selectedVideoClipID = made.first?.id
+        }
+    }
+
+    /// Cuts the clip under `time` in two (⌘B, like Final Cut's Blade).
+    func splitVideoClip(at time: Double) {
+        guard let i = videoClips.index(at: time) else { return }
+        let start = videoClips.startTimes[i]
+        let c = videoClips[i]
+        let local = time - start
+        guard local >= VideoClip.minLength, c.length - local >= VideoClip.minLength else {
+            showToast("Đặt đầu phát vào giữa clip để tách")
+            return
+        }
+        var a = c
+        a.sourceEnd = c.sourceStart + local
+        var b = c
+        b.id = UUID()
+        b.sourceStart = a.sourceEnd
+        var next = videoClips
+        next.replaceSubrange(i...i, with: [a, b])
+        applyVideoTimelineEdit(next, toast: "Đã tách clip tại \(formatTimePrecise(time))")
+        selectedVideoClipID = b.id
+    }
+
+    func deleteVideoClip(_ id: UUID) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        guard videoClips.count > 1 else { showToast("Timeline cần ít nhất một clip. Dùng nút đóng để bỏ video."); return }
+        var next = videoClips
+        next.remove(at: i)
+        applyVideoTimelineEdit(next, toast: "Đã xoá clip, các lớp SFX phía sau dồn theo")
+        selectedVideoClipID = next[min(i, next.count - 1)].id
+    }
+
+    func duplicateVideoClip(_ id: UUID) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var copy = videoClips[i]
+        copy.id = UUID()
+        var next = videoClips
+        next.insert(copy, at: i + 1)
+        applyVideoTimelineEdit(next, toast: "Đã nhân bản clip")
+        selectedVideoClipID = copy.id
+    }
+
+    /// Sets the played range of a clip, in source seconds.
+    func trimVideoClip(_ id: UUID, sourceStart: Double, sourceEnd: Double) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var c = videoClips[i]
+        let s = max(0, min(sourceStart, c.sourceDuration - VideoClip.minLength))
+        let e = min(c.sourceDuration, max(sourceEnd, s + VideoClip.minLength))
+        guard abs(s - c.sourceStart) > 0.001 || abs(e - c.sourceEnd) > 0.001 else { return }
+        c.sourceStart = s
+        c.sourceEnd = e
+        var next = videoClips
+        next[i] = c
+        applyVideoTimelineEdit(next, toast: nil)
+    }
+
+    /// Moves a clip so it ends up at `position` in the new order.
+    func moveVideoClip(_ id: UUID, to position: Int) {
+        guard let i = videoClips.firstIndex(where: { $0.id == id }) else { return }
+        var next = videoClips
+        let c = next.remove(at: i)
+        let at = min(max(0, position), next.count)
+        guard at != i else { return }
+        next.insert(c, at: at)
+        applyVideoTimelineEdit(next, toast: "Đã đổi thứ tự clip")
+    }
+
+    func undoVideoTimelineEdit() {
+        guard let last = videoTimelineUndo.popLast() else { return }
+        audio.stopStack()
+        videoClips = last.clips
+        stack = last.stack
+        if let sel = selectedVideoClipID, !videoClips.contains(where: { $0.id == sel }) { selectedVideoClipID = nil }
+        rebuildVideoTimeline(at: min(audio.clock.stackTime, videoClips.totalDuration), analyzeAfter: 0.8)
+        showToast("Đã hoàn tác thao tác dựng")
+    }
+
+    /// Commits a new clip list. SFX layers follow the footage they sat on (a layer whose footage was
+    /// cut away is removed; layers past the end move with the end), then picture and analysis refresh.
+    private func applyVideoTimelineEdit(_ next: [VideoClip], toast: String?) {
+        guard !next.isEmpty else { return }
+        audio.stopStack()
+        let old = videoClips
+        videoTimelineUndo.append((old, stack))
+        if videoTimelineUndo.count > 50 { videoTimelineUndo.removeFirst() }
+
+        let oldTotal = old.totalDuration
+        let delta = next.totalDuration - oldTotal
+        var dropped = 0
+        var lanes: [StackLane] = []
+        for var lane in stack {
+            if lane.offset >= oldTotal - 0.0005 {
+                lane.offset = max(0, lane.offset + delta)
+            } else if let loc = old.sourceLocation(at: lane.offset),
+                      let t = next.timelineTime(clipID: loc.clip.id, url: loc.clip.url, sourceTime: loc.sourceTime) {
+                lane.offset = (t * 1000).rounded() / 1000
+            } else {
+                dropped += 1
+                continue
+            }
+            lanes.append(lane)
+        }
+        videoClips = next
+        if lanes != stack { stack = lanes }
+
+        let playhead = min(audio.clock.stackTime, max(0, next.totalDuration - 0.05))
+        rebuildVideoTimeline(at: playhead, analyzeAfter: 0.8)
+        if var msg = toast {
+            if dropped > 0 { msg += " · bỏ \(dropped) lớp SFX nằm trên đoạn đã cắt" }
+            showToast(msg)
+        } else if dropped > 0 {
+            showToast("Bỏ \(dropped) lớp SFX nằm trên đoạn đã cắt")
+        }
+    }
+
+    /// Rebuilds the composition for the current clips, reloads the player, then re-analyzes after a
+    /// short pause (so a burst of trims analyzes once).
+    private func rebuildVideoTimeline(at time: Double, analyzeAfter delay: Double,
+                                      autoComposeSFX: Bool = false, reloadPlayer: Bool = true) {
+        timelineBuildTask?.cancel()
+        videoAnalyzeTask?.cancel()
+        let clips = videoClips
+        guard !clips.isEmpty else { return }
+        videoURL = clips[0].url
+        isAnalyzingVideo = true
+        videoAnalyzeStatus = "Đang dựng lại timeline…"
+        videoAnalyzeProgress = 0.02
+
+        timelineBuildTask = Task {
+            do {
+                let built = try await VideoTimelineBuilder.build(clips)
+                guard !Task.isCancelled else { return }
+                self.timelineBuilt = built
+                if reloadPlayer {
+                    self.audio.loadVideo(asset: built.asset, videoComposition: built.videoComposition, at: time)
+                }
+                if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                guard !Task.isCancelled else { return }
+                self.analyzeVideoTimeline(built, url: clips[0].url, autoComposeSFX: autoComposeSFX)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isAnalyzingVideo = false
+                self.videoError = error.localizedDescription
+            }
+        }
+    }
+
+    private func analyzeVideoTimeline(_ built: VideoTimelineBuilder.Built, url: URL, autoComposeSFX: Bool) {
+        videoAnalyzeTask?.cancel()
+        let firstLoad = videoAnalysis == nil
+        let asset = built.asset
+        let small = built.smallVideoComposition(maxWidth: 384)
+        let display: CGSize? = built.layout == nil ? nil : built.renderSize
         videoAnalyzeTask = Task {
             do {
                 let res = try await Task.detached(priority: .userInitiated) {
-                    try await VideoAnalyzer.analyze(url: url) { msg, prog in
+                    try await VideoAnalyzer.analyze(asset: asset, url: url, videoComposition: small, displaySize: display) { msg, prog in
                         Task { @MainActor in
                             LibraryStore.current?.videoAnalyzeStatus = msg
                             LibraryStore.current?.videoAnalyzeProgress = prog
@@ -1150,13 +1501,15 @@ final class LibraryStore: ObservableObject {
                 self.isAnalyzingVideo = false
                 self.videoAnalyzeStatus = ""
                 self.videoAnalyzeProgress = 1.0
-                if let dk = res.detectedMusicKey, self.stack.isEmpty {
-                    self.projectKey = dk
+                if firstLoad {
+                    if let dk = res.detectedMusicKey, self.stack.isEmpty {
+                        self.projectKey = dk
+                    }
+                    if let db = res.detectedMusicBPM, self.stack.isEmpty {
+                        self.stackGridBPM = db
+                    }
+                    self.showToast("Đã nhận dạng video: \(res.shots.count) cảnh · \(res.cutTimes.count) điểm cắt")
                 }
-                if let db = res.detectedMusicBPM, self.stack.isEmpty {
-                    self.stackGridBPM = db
-                }
-                self.showToast("Đã nhận dạng video: \(res.shots.count) cảnh · \(res.cutTimes.count) điểm cắt")
                 if autoComposeSFX {
                     self.composeVideoSFX(autoplay: true)
                 }
@@ -1166,17 +1519,6 @@ final class LibraryStore: ObservableObject {
                 self.videoError = error.localizedDescription
             }
         }
-    }
-
-    func clearVideo() {
-        videoAnalyzeTask?.cancel()
-        audio.stopStack()
-        audio.clearVideo()
-        videoURL = nil
-        videoAnalysis = nil
-        videoError = nil
-        lastVideoArrangement = nil
-        isAnalyzingVideo = false
     }
 
     func composeVideoSFX(autoplay: Bool = true) {
@@ -1200,6 +1542,8 @@ final class LibraryStore: ObservableObject {
         case .chatgpt:
             if !oaKey.isEmpty { providers = ["openai"] }
             else { missingKeyNotice = "Chưa có ChatGPT API key – đã dùng bộ quy tắc Video AI Offline." }
+        case .claude:
+            providers = ["claude"]
         case .deepseek:
             if !dsKey.isEmpty { providers = ["deepseek"] }
             else { missingKeyNotice = "Chưa có DeepSeek API key – đã dùng bộ quy tắc Video AI Offline." }
@@ -1275,6 +1619,12 @@ final class LibraryStore: ObservableObject {
                             errors.append("ChatGPT (\(model)): \(OpenAIError.describe(error))")
                             if !OpenAIError.isRetryableWithOtherModel(error) { break }
                         }
+                    }
+                } else if prov == "claude" {
+                    got = await runClaudeAttempts(kind: "video-sfx", errors: &errors, status: { model, first in
+                        first ? "Claude Vision (\(model)) đang xem khung hình & ghép SFX qua Claude Code…" : "Thử lại bằng Claude (\(model))…"
+                    }) { client in
+                        try await VideoSFXComposer.composeWithClaude(req, items: lib, client: client)
                     }
                 } else if prov == "deepseek" {
                     let primary = deepSeekModel.isEmpty ? "deepseek-flash" : deepSeekModel
@@ -1355,6 +1705,12 @@ final class LibraryStore: ObservableObject {
                 }
             }
 
+            // Whatever engine placed them, keep the added layers under the dialogue.
+            result.lanes = SpeechGuard.apply(result.lanes, analysis: analysis, items: lib)
+            // Record what each layer is anchored to and how it ranks, for the "AI giải thích" window.
+            result.lanes = LaneExplainer.annotate(result.lanes, analysis: analysis, items: lib, key: result.key,
+                                                  engine: result.engine, preferUser: composeSourceMode != .addedOnly)
+
             audio.stopStack()
             previousStack = stack
             if appendVideoSFXToExistingStack && !stack.isEmpty {
@@ -1389,8 +1745,10 @@ final class LibraryStore: ObservableObject {
         exportProgress = 0
         Task {
             do {
+                let built = try await VideoTimelineBuilder.build(self.videoClips)
                 try await VideoExporter.export(
-                    videoURL: vURL,
+                    videoAsset: built.asset,
+                    videoComposition: built.videoComposition,
                     lanes: lanes,
                     originalVideoVolume: origVol,
                     muteOriginalVideo: origMuted,
@@ -1414,7 +1772,9 @@ final class LibraryStore: ObservableObject {
             let len = lane.effectiveLength(fileDuration: it.duration)
             return FCPXMLExporter.Clip(url: r.url, name: it.name, offset: lane.offset, length: len,
                                        fileDuration: it.duration, volume: lane.volume,
-                                       fadeIn: lane.fadeIn ?? 0, fadeOut: lane.fadeOut ?? 0)
+                                       fadeIn: lane.fadeIn ?? 0, fadeOut: lane.fadeOut ?? 0,
+                                       note: lane.note,
+                                       syncPoint: SoundRole.of(it).isBed ? nil : SoundProfiler.shared.cached(it)?.peak)
         }
         guard !clips.isEmpty || videoURL != nil else { showToast("Stack đang trống"); return }
         let panel = NSSavePanel()
@@ -1425,8 +1785,11 @@ final class LibraryStore: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let videoSpine: FCPXMLExporter.VideoSpine? = {
             guard let vu = videoURL, let va = videoAnalysis else { return nil }
+            let segs = videoClips.isEmpty
+                ? [FCPXMLExporter.VideoSpine.Segment(url: vu, sourceStart: 0, length: va.duration, sourceDuration: va.duration)]
+                : videoClips.map { FCPXMLExporter.VideoSpine.Segment(url: $0.url, sourceStart: $0.sourceStart, length: $0.length, sourceDuration: $0.sourceDuration) }
             return FCPXMLExporter.VideoSpine(
-                url: vu, duration: va.duration, width: va.width, height: va.height,
+                segments: segs, width: va.width, height: va.height,
                 fps: va.fps, hasAudio: va.hasAudio,
                 volume: audio.videoMuted ? 0 : audio.videoVolume
             )

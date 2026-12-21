@@ -17,8 +17,9 @@ struct ScoreStudioApp: App {
                 .environmentObject(store)
                 .environmentObject(audio)
                 .environmentObject(audio.clock)
-                .frame(minWidth: 1180, minHeight: 720)
+                .frame(minWidth: 860, minHeight: 580)
         }
+        .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified)
         .commands { AppCommands(store: store, audio: audio) }
 
@@ -56,8 +57,15 @@ enum Snapshot {
     static func prepare(_ scenario: String) {
         guard let store = LibraryStore.current else { return }
         AudioManager.shared.previewVolume = 0
-        NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: 1500, height: 900))
+        let args = CommandLine.arguments
+        let size = args.firstIndex(of: "--size").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }?
+            .split(separator: "x").compactMap { Double($0) }
+        let w = size?.count == 2 ? size![0] : 1500, h = size?.count == 2 ? size![1] : 900
+        NSApp.windows.first { $0.isVisible }?.setContentSize(NSSize(width: w, height: h))
         switch scenario {
+        case "aiedit":
+            store.showInspector = false
+            store.selection = .aiEdit
         case "composer":
             store.showInspector = false
             store.selection = .composer

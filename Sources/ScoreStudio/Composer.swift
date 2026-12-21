@@ -51,12 +51,13 @@ struct ComposeRequest {
 }
 
 enum AIEngine: String, CaseIterable, Identifiable {
-    case auto, chatgpt, deepseek, gemini, offline
+    case auto, chatgpt, claude, deepseek, gemini, offline
     var id: String { rawValue }
     var label: String {
         switch self {
         case .auto: return "Tự động"
         case .chatgpt: return "ChatGPT"
+        case .claude: return "Claude"
         case .deepseek: return "DeepSeek"
         case .gemini: return "Gemini"
         case .offline: return "Offline"
@@ -1189,6 +1190,8 @@ enum GeminiComposer {
 
     static func catalog(_ items: [SoundItem], seed: UInt64 = 1) -> (String, [String: SoundItem]) {
         let pool = selectCatalogPool(items, seed: seed)
+        // Measure each sound's loudest moment and level (cached after the first time).
+        SoundProfiler.shared.ensure(pool)
         var map: [String: SoundItem] = [:]
         var rows: [[String: Any]] = []
         for (i, it) in pool.enumerated() {
@@ -1211,6 +1214,10 @@ enum GeminiComposer {
             }
             if let b = it.bpm { row["bpm"] = b }
             if it.isOneShot { row["one_shot"] = true }
+            if let p = SoundProfiler.shared.cached(it), p.loudness > -90 {
+                row["peak_at"] = (p.peak * 100).rounded() / 100
+                row["level_db"] = p.loudness.rounded()
+            }
             rows.append(row)
         }
         let data = (try? JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])) ?? Data()

@@ -25,7 +25,13 @@ struct StackView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 12) {
+        AdaptiveRow { compact in headerRow(compact: compact) }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+    }
+
+    private func headerRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Stack").font(.title3.bold())
                 Text("\(store.projectKey.shortName) · \(formatTime(store.stackLength))")
@@ -38,7 +44,7 @@ struct StackView: View {
                 Button {
                     store.selection = .videoSFX
                 } label: {
-                    Label("Xem cùng Video", systemImage: "film.stack")
+                    Label("Xem cùng Video", systemImage: "film.stack").compactLabel(compact)
                 }
                 .buttonStyle(.bordered)
                 .tint(Color.cyan)
@@ -48,7 +54,7 @@ struct StackView: View {
                 if audio.isStackPlaying { audio.stopStack() } else { store.playStack(from: cursor) }
             } label: {
                 Label(audio.isStackPlaying ? "Dừng" : "Phát", systemImage: audio.isStackPlaying ? "stop.fill" : "play.fill")
-                    .frame(width: 64)
+                    .frame(width: compact ? nil : 64)
             }
             .buttonStyle(.borderedProminent)
             .help("Phát / dừng Stack (⇧⌘P)")
@@ -68,16 +74,16 @@ struct StackView: View {
             .help("Lưới theo nhịp – kéo lớp sẽ bắt vào phách")
             Divider().frame(height: 22)
             Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
-            Slider(value: $pps, in: 10...160).frame(width: 80)
+            Slider(value: $pps, in: 10...160).frame(width: compact ? 60 : 80)
             Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
             Divider().frame(height: 22)
             if store.isExporting {
                 ProgressView(value: store.exportProgress).frame(width: 80)
             } else {
-                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up") }
+                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up").compactLabel(compact) }
                     .fixedSize()
                     .disabled(store.stack.isEmpty)
-                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film") }
+                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film").compactLabel(compact) }
                     .fixedSize()
                     .disabled(store.stack.isEmpty)
                     .help("Xuất timeline nhiều lớp sang Final Cut Pro / DaVinci Resolve")
@@ -98,8 +104,6 @@ struct StackView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
     // MARK: Empty

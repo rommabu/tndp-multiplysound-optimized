@@ -103,8 +103,12 @@ enum VideoSFXComposer {
     CRITICAL SYNC & ALIGNMENT RULES:
     Every layer uses `target_time` (in seconds, e.g. 4.38) + `alignment` so the app aligns waveforms to exact video frames:
     1. `"hit_at_start"` — for Hits, Booms, Drum one-shots, Clicks, Impacts: sound starts RIGHT ON `target_time` (e.g. a title card reveal, flash, impact cut, or climax beat).
-    2. `"peak_at_end"` — for Risers: risers reach maximum energy at the VERY END of the audio file! Set `target_time` to the exact timestamp of the cut / impact / title reveal, and the app automatically places the riser at `target_time - file_duration` so its peak hits the frame! Do NOT trim risers (`length` = full duration).
-    3. `"center_on_cut"` — for Whooshes, Transitions, Swells: set `target_time` to the cut or whip-pan timestamp; the app centers the sweep across `target_time` so it bridges the cut smoothly!
+    2. `"peak_at_end"` — for Risers: set `target_time` to the exact timestamp of the cut / impact / title reveal; the app places the riser so its measured peak (`peak_at`, or the file end when missing) hits that frame. Do NOT trim risers (`length` = full duration).
+    3. `"center_on_cut"` — for Whooshes, Transitions, Swells: set `target_time` to the cut or whip-pan timestamp; the app puts the loudest point of the sweep on `target_time` so it bridges the cut.
+    The catalog gives each sound `peak_at` = seconds from the file start to its measured loudest moment. The app puts that \
+    moment (not the file start or end) on `target_time` for hits, risers and whooshes, so set `target_time` to the exact frame of \
+    the cut / impact / title and never subtract the build-up yourself. `level_db` is the file's measured level; the app evens \
+    all files out first, so `volume` is purely the mix balance you want.
     4. `"bed"` — for Ambience, Drones, Pads, Foley beds, Rhythms, Melodies: sound starts at `target_time` and plays for `length` seconds (with smooth `fade_in` / `fade_out`).
 
     SOUND SELECTION & CRAFT:
@@ -258,6 +262,11 @@ enum VideoSFXComposer {
         } else {
             lines.append("ORIGINAL AUDIO: None (silent video)")
         }
+        if !a.speechRanges.isEmpty {
+            let list = a.speechRanges.prefix(24).map { String(format: "%.1f–%.1fs", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+            lines.append("DIALOGUE (speech detected on-device): \(list). Keep beds/music at volume ≤ 0.35 across these ranges, "
+                         + "and do not drop hits or booms on top of a spoken line unless it is also a strong cut or title.")
+        }
         if !a.dominantViTags.isEmpty {
             lines.append("DOMINANT VISUAL THEMES: \(a.dominantViTags.joined(separator: ", "))")
         }
@@ -319,7 +328,7 @@ enum VideoSFXComposer {
 
     static func composeWithGemini(_ req: VideoSFXRequest, items: [SoundItem], client: GeminiClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
 
         var parts: [[String: Any]] = []
@@ -366,7 +375,7 @@ enum VideoSFXComposer {
 
     static func composeWithDeepSeek(_ req: VideoSFXRequest, items: [SoundItem], client: DeepSeekClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
         let (text, usage) = try await client.generateJSON(
             system: effectiveSystemPrompt + jsonFormatInstruction,
@@ -379,7 +388,7 @@ enum VideoSFXComposer {
 
     static func composeWithOpenAI(_ req: VideoSFXRequest, items: [SoundItem], client: OpenAIClient) async throws -> Arrangement {
         let pool = filterPoolForMode(items, mode: req.mode)
-        let (catJSON, map) = GeminiComposer.catalog(pool, seed: req.seed)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
         let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
         let fullSystem = effectiveSystemPrompt + jsonFormatInstruction
 
@@ -440,31 +449,89 @@ enum VideoSFXComposer {
                                     engineLabel: "ChatGPT · \(client.model)", usage: usage)
     }
 
+    /// Claude through the user's own Claude Code CLI (Claude Pro/Max plan, no API key).
+    static func composeWithClaude(_ req: VideoSFXRequest, items: [SoundItem], client: ClaudeCodeClient) async throws -> Arrangement {
+        let pool = filterPoolForMode(items, mode: req.mode)
+        let (catJSON, map) = GeminiComposer.catalog(relevantPool(pool, req: req), seed: req.seed)
+        let report = buildTimelineReport(req, candidateItems: pool, catalogJSON: catJSON)
+
+        let shotsWithImages = req.analysis.shots.filter { $0.jpegData != nil }
+        let selectedShots: [VideoShot]
+        if shotsWithImages.count <= 10 {
+            selectedShots = shotsWithImages
+        } else {
+            var picked: [VideoShot] = []
+            let step = Double(shotsWithImages.count - 1) / 9.0
+            for k in 0..<10 {
+                let idx = min(shotsWithImages.count - 1, Int((Double(k) * step).rounded()))
+                picked.append(shotsWithImages[idx])
+            }
+            selectedShots = picked
+        }
+
+        var content: [[String: Any]] = []
+        if !selectedShots.isEmpty {
+            content.append(["type": "text", "text": "KEYFRAMES FROM THE VIDEO (inspect visual mood, action, environment, lighting, and on-screen titles/logos):"])
+            for s in selectedShots {
+                guard let jpeg = s.jpegData else { continue }
+                content.append(["type": "text", "text": String(format: "[Shot #%d at t = %.2fs (%.2fs–%.2fs)]:", s.index, s.keyframeTime, s.start, s.end)])
+                content.append([
+                    "type": "image",
+                    "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()],
+                ])
+            }
+        }
+        content.append(["type": "text", "text": report])
+
+        let (text, usage) = try await client.generate(system: effectiveSystemPrompt + jsonFormatInstruction, content: content)
+        return try buildArrangement(from: text, req: req, pool: pool, map: map,
+                                    engineLabel: "Claude Vision · \(client.model)", usage: usage)
+    }
+
     // MARK: - Decode & Precision Frame Alignment
 
     static func alignOffset(for item: SoundItem, targetTime: Double, alignment: String, requestedLength: Double, videoDuration: Double) -> (offset: Double, length: Double?, fadeIn: Double?, fadeOut: Double?) {
         let role = SoundRole.of(item)
         let a = alignment.lowercased()
         let effReqLen = (requestedLength > 0.15 && requestedLength < item.duration - 0.05) ? requestedLength : item.duration
+        // Measured loudest moment of the file (nil until the library has been measured).
+        let peak: Double? = SoundProfiler.shared.cached(item).map { min(max(0, $0.peak), item.duration) }
+        /// Keeps a trimmed length long enough to include the peak and a short ring after it.
+        func lengthKeepingPeak(_ len: Double, peak p: Double) -> Double? {
+            let l = max(len, min(item.duration, p + 0.4))
+            return l < item.duration - 0.05 ? l : nil
+        }
 
         switch a {
         case "peak_at_end":
-            // Risers peak at the very end of the file
-            if targetTime >= item.duration {
-                return (max(0, targetTime - item.duration), nil, min(1.2, item.duration * 0.25), nil)
+            // Risers: their peak lands on the target frame. Without a measurement the peak is assumed at the file end.
+            let p = peak ?? item.duration
+            if targetTime >= p {
+                return (max(0, targetTime - p), nil, min(1.2, p * 0.25), nil)
             } else {
-                // Target is earlier than riser duration -> start at 0 and trim to targetTime if needed (or let small riser play)
+                // Target is earlier than the build-up -> start at 0 and trim to targetTime if needed (or let small riser play)
                 return (0, min(item.duration, max(0.8, targetTime)), 0.3, 0.25)
             }
         case "center_on_cut":
+            if let p = peak, p > 0.03 {
+                // The loudest point of the sweep crosses the cut.
+                let off = max(0, targetTime - p)
+                let len = lengthKeepingPeak(effReqLen, peak: p)
+                let played = len ?? item.duration
+                return (off, len, 0.08, min(1.2, max(0.1, played - p) * 0.6))
+            }
             let lead = min(1.15, effReqLen * 0.45)
             let off = max(0, targetTime - lead)
             let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
             return (off, len, 0.08, min(1.2, effReqLen * 0.35))
         case "hit_at_start":
-            let off = max(0, min(max(0, videoDuration - 0.25), targetTime))
-            let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
-            return (off, len, nil, len != nil ? min(1.2, effReqLen * 0.35) : nil)
+            // The impact itself (not the file start) lands on the frame; most hits peak a few ms in,
+            // reversed hits and booms with a build can peak seconds in.
+            let p = peak ?? 0
+            let off = max(0, min(max(0, videoDuration - 0.25), targetTime) - p)
+            let len: Double? = peak != nil ? lengthKeepingPeak(effReqLen, peak: p)
+                : (effReqLen < item.duration - 0.05 ? effReqLen : nil)
+            return (off, len, nil, len != nil ? min(1.2, (len ?? effReqLen) * 0.35) : nil)
         case "bed":
             let off = max(0, targetTime)
             let len: Double? = effReqLen < item.duration - 0.05 ? effReqLen : nil
@@ -525,7 +592,8 @@ enum VideoSFXComposer {
             let finalLen: Double? = eff < it.duration - 0.05 ? eff : nil
 
             let role = SoundRole.of(it)
-            var vol = Float(max(0.08, min(1.15, l.volume)))
+            // The AI picks a mix level assuming every file is equally loud; even the files out first.
+            var vol = Float(max(0.05, min(1.2, Float(max(0.08, min(1.15, l.volume))) * SoundProfiler.shared.levelGain(it))))
             if hasLoudOrigAudio && (role == .pad || role == .melody || role == .rhythm || role == .drumLoop) {
                 vol = min(vol, 0.48)
             }
@@ -554,13 +622,14 @@ enum VideoSFXComposer {
                 let role = SoundRole.of(cand)
                 let targetEv = keyEvents.dropFirst(added).first ?? keyEvents.first
                 let t = targetEv?.time ?? (D * 0.5)
+                _ = SoundProfiler.shared.profile(cand)
                 let al = alignOffset(for: cand, targetTime: t, alignment: "auto", requestedLength: min(cand.duration, 6), videoDuration: D)
                 let eff = min(al.length ?? cand.duration, max(0.3, D - al.offset))
                 if al.offset < D - 0.2 {
                     rawLanes.append(StackLane(
                         itemID: cand.id,
                         offset: (al.offset * 100).rounded() / 100,
-                        volume: (role == .pad || role == .texture) ? 0.42 : 0.78,
+                        volume: min(1.2, ((role == .pad || role == .texture) ? 0.42 : 0.78) * SoundProfiler.shared.levelGain(cand)),
                         length: eff < cand.duration - 0.05 ? eff : nil,
                         fadeIn: al.fadeIn,
                         fadeOut: al.fadeOut,
@@ -607,6 +676,74 @@ enum VideoSFXComposer {
 
     // MARK: - Offline Video SFX Sound Designer
 
+    /// The sounds the AI gets to see (at most 480): instead of a random sample of the library, each role
+    /// gets a share, filled mostly with the sounds whose tags best fit this video's scenes and partly at
+    /// random so results still vary between runs.
+    static func relevantPool(_ items: [SoundItem], req: VideoSFXRequest, limit: Int = 480) -> [SoundItem] {
+        guard items.count > limit else { return items }
+        let a = req.analysis
+        var wanted: [String: Int] = [:]
+        let times = [0.0] + a.events.map(\.time) + a.shots.map { ($0.start + $0.end) / 2 }
+        for t in times { for tag in desiredTags(at: t, in: a) { wanted[tag, default: 0] += 1 } }
+        let total = Double(max(1, times.count))
+        var rng = SeededRNG(seed: req.seed)
+        let preferUser = req.preferAddedLibraries && items.contains { $0.id.hasPrefix("my:") } && items.contains { !$0.id.hasPrefix("my:") }
+        func score(_ it: SoundItem) -> Double {
+            var sc = SoundTags.of(it).reduce(0.0) { $0 + Double(wanted[$1] ?? 0) / total }
+            if preferUser && it.id.hasPrefix("my:") { sc += 0.6 }
+            return sc + Double.random(in: 0..<0.15, using: &rng)
+        }
+        var byRole: [SoundRole: [SoundItem]] = [:]
+        for it in items { byRole[SoundRole.of(it), default: []].append(it) }
+        // Share per role in proportion to its size, at least 12 each when available.
+        let roles = byRole.keys.sorted { $0.rawValue < $1.rawValue }
+        var out: [SoundItem] = []
+        for r in roles {
+            let list = byRole[r]!
+            let share = max(min(12, list.count), Int(Double(limit) * Double(list.count) / Double(items.count)))
+            let ranked = list.map { ($0, score($0)) }.sorted { $0.1 > $1.1 }.map(\.0)
+            let topN = Int(Double(share) * 0.7)
+            var pick = Array(ranked.prefix(topN))
+            var rest = Array(ranked.dropFirst(topN))
+            rest.shuffle(using: &rng)
+            pick += rest.prefix(share - pick.count)
+            out += pick
+        }
+        return Array(out.prefix(limit))
+    }
+
+    static func isDarkVisual(_ a: VideoAnalysis) -> Bool {
+        a.shots.map(\.brightness).reduce(0, +) / Double(max(1, a.shots.count)) < 0.36
+            || a.dominantViTags.contains(where: { $0.contains("đêm") || $0.contains("tối") || $0.contains("sương") || $0.contains("lửa") })
+    }
+
+    static func isActionVisual(_ a: VideoAnalysis) -> Bool {
+        let avgMotion = a.shots.map(\.motion).reduce(0, +) / Double(max(1, a.shots.count))
+        return avgMotion > 0.38
+            || a.dominantViTags.contains(where: { $0.contains("xe") || $0.contains("hành động") || $0.contains("thể thao") || $0.contains("cháy") })
+    }
+
+    /// Sound tags the picture asks for at `time`: the whole video's mood plus the scene under it.
+    static func desiredTags(at time: Double, in a: VideoAnalysis) -> Set<String> {
+        var s = Set<String>()
+        if isDarkVisual(a) { s.formUnion(["dark", "eerie", "low", "tense"]) }
+        else { s.formUnion(["airy", "warm", "bright"]) }
+        if isActionVisual(a) { s.formUnion(["action", "impact", "epic", "swell"]) }
+        if let shot = a.shots.first(where: { time >= $0.start && time <= $0.end }) {
+            for vt in shot.viTags {
+                if vt.contains("đêm") || vt.contains("tối") { s.formUnion(["dark", "low"]) }
+                if vt.contains("rừng") || vt.contains("biển") || vt.contains("trời") || vt.contains("thiên nhiên") {
+                    s.formUnion(["nature", "airy", "calm"])
+                }
+                if vt.contains("xe") || vt.contains("hành động") || vt.contains("thể thao") {
+                    s.formUnion(["action", "pulse", "swell"])
+                }
+                if vt.contains("lửa") || vt.contains("cháy") { s.formUnion(["epic", "impact", "dark"]) }
+            }
+        }
+        return s
+    }
+
     static func composeOffline(_ req: VideoSFXRequest, items: [SoundItem]) -> Arrangement {
         var rng = SeededRNG(seed: req.seed)
         let a = req.analysis
@@ -623,9 +760,13 @@ enum VideoSFXComposer {
         let key = req.forcedKey ?? a.detectedMusicKey ?? MusicalKey(root: defaultMode == .minor ? 9 : 0, mode: defaultMode)
         let bpm = a.detectedMusicBPM ?? (isActionVisual ? 120 : 95)
         let hasBothSources = pool.contains(where: { $0.id.hasPrefix("my:") }) && pool.contains(where: { !$0.id.hasPrefix("my:") })
-        let loudOrig = a.hasAudio && a.meanAudioRMS > 0.09
+        // Dialogue (measured) or a generally loud original track keeps beds down.
+        let loudOrig = (a.hasAudio && a.meanAudioRMS > 0.09) || a.speechTotal > D * 0.25
 
         var used = Set<String>()
+        // Same sound filed twice (copies in two folders) counts as used too, so picks don't repeat.
+        var usedNames = Set<String>()
+        func nameKey(_ it: SoundItem) -> String { PromptParser.fold(it.name).filter { $0.isLetter || $0.isNumber } }
 
         func isKeyOK(_ it: SoundItem) -> Bool {
             if !it.hasKeys || it.tonality == .atonal || it.tonality == .anyKey { return true }
@@ -637,23 +778,7 @@ enum VideoSFXComposer {
         }
 
         func DesiredTags(for time: Double) -> Set<String> {
-            var s = Set<String>()
-            if isDarkVisual { s.formUnion(["dark", "eerie", "low", "tense"]) }
-            else { s.formUnion(["airy", "warm", "bright"]) }
-            if isActionVisual { s.formUnion(["action", "impact", "epic", "swell"]) }
-            if let shot = a.shots.first(where: { time >= $0.start && time <= $0.end }) {
-                for vt in shot.viTags {
-                    if vt.contains("đêm") || vt.contains("tối") { s.formUnion(["dark", "low"]) }
-                    if vt.contains("rừng") || vt.contains("biển") || vt.contains("trời") || vt.contains("thiên nhiên") {
-                        s.formUnion(["nature", "airy", "calm"])
-                    }
-                    if vt.contains("xe") || vt.contains("hành động") || vt.contains("thể thao") {
-                        s.formUnion(["action", "pulse", "swell"])
-                    }
-                    if vt.contains("lửa") || vt.contains("cháy") { s.formUnion(["epic", "impact", "dark"]) }
-                }
-            }
-            return s
+            VideoSFXComposer.desiredTags(at: time, in: a)
         }
 
         func pickSound(roles: [SoundRole], at time: Double, maxDur: Double? = nil, allowReuse: Bool = true) -> SoundItem? {
@@ -665,7 +790,7 @@ enum VideoSFXComposer {
                 cands = pool.filter { roles.contains(SoundRole.of($0)) && isKeyOK($0) }
             }
             guard !cands.isEmpty else { return nil }
-            let fresh = cands.filter { !used.contains($0.id) }
+            let fresh = cands.filter { !used.contains($0.id) && !usedNames.contains(nameKey($0)) }
             let working = (!fresh.isEmpty || !allowReuse) ? fresh : cands
             guard !working.isEmpty else { return nil }
 
@@ -678,6 +803,7 @@ enum VideoSFXComposer {
 
             let top = ranked.prefix(min(3, ranked.count)).randomElement(using: &rng)!.0
             used.insert(top.id)
+            usedNames.insert(nameKey(top))
             return top
         }
 
@@ -685,6 +811,7 @@ enum VideoSFXComposer {
 
         func addLane(_ it: SoundItem, targetTime: Double, alignment: String, maxLen: Double? = nil, vol: Float, reason: String) {
             let reqLen = maxLen ?? it.duration
+            _ = SoundProfiler.shared.profile(it)   // measure on demand so the peak and level are known
             let al = alignOffset(for: it, targetTime: targetTime, alignment: alignment, requestedLength: reqLen, videoDuration: D)
             guard al.offset < D - 0.15 else { return }
             var eff = min(al.length ?? it.duration, D - al.offset)
@@ -694,7 +821,7 @@ enum VideoSFXComposer {
             lanes.append(StackLane(
                 itemID: it.id,
                 offset: (al.offset * 100).rounded() / 100,
-                volume: vol,
+                volume: min(1.2, vol * SoundProfiler.shared.levelGain(it)),
                 length: eff < it.duration - 0.05 ? eff : nil,
                 fadeIn: al.fadeIn.map { min($0, eff * 0.5) },
                 fadeOut: al.fadeOut.map { min($0, eff * 0.5) },
@@ -781,8 +908,20 @@ enum VideoSFXComposer {
         // Pick top events while maintaining minimum spacing so sounds don't pile up muddy
         let minSpacing = req.density == .cinematic ? 0.65 : (req.density == .balanced ? 1.1 : 1.8)
         var chosenEvents: [VideoEvent] = []
+        // On a spoken line only a title, or a very hard cut, earns an accent (any accent at cinematic density),
+        // so the event budget goes to the gaps between lines.
+        func allowedOverSpeech(_ e: VideoEvent) -> Bool {
+            if req.density == .cinematic { return e.kind != .audioPeak }
+            switch e.kind {
+            case .titleCard: return true
+            // Flash/impact detection reads 100% on many talking shots, so only a hard picture cut counts.
+            case .cut: return e.strength >= 0.9
+            default: return false
+            }
+        }
         for ev in a.events.sorted(by: { eventPriority($0) > eventPriority($1) }) {
             if chosenEvents.count >= maxSyncEvents { break }
+            if a.isSpeech(at: ev.time) && !allowedOverSpeech(ev) { continue }
             if !chosenEvents.contains(where: { abs($0.time - ev.time) < minSpacing }) {
                 chosenEvents.append(ev)
             }
@@ -806,9 +945,11 @@ enum VideoSFXComposer {
         let maxRisers = req.density == .subtle ? 1 : (req.density == .balanced ? 2 : 4)
 
         for ev in chosenEvents {
+            // Keep accents off spoken lines unless the picture itself cuts or flashes there.
+            let onSpeech = a.isSpeech(at: ev.time)
             switch ev.kind {
             case .titleCard:
-                if riserCount < maxRisers, ev.time >= 1.5,
+                if riserCount < maxRisers, !onSpeech, ev.time >= 1.5,
                    let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(6.5, ev.time)) {
                     addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.78,
                             reason: "Riser kéo căng dẫn đúng vào khung chữ/logo tại \(formatTimePrecise(ev.time)).")
@@ -820,7 +961,7 @@ enum VideoSFXComposer {
                 }
 
             case .flash:
-                if riserCount < maxRisers, ev.time >= 2.0, ev.strength > 0.65,
+                if riserCount < maxRisers, !onSpeech, ev.time >= 2.0, ev.strength > 0.65,
                    let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(5.0, ev.time)) {
                     addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.72,
                             reason: "Riser dồn vào điểm chớp sáng tại \(formatTimePrecise(ev.time)).")
@@ -833,7 +974,7 @@ enum VideoSFXComposer {
 
             case .cut:
                 if ev.strength >= 0.72 {
-                    if riserCount < maxRisers, ev.time >= 2.2,
+                    if riserCount < maxRisers, !onSpeech, ev.time >= 2.2,
                        let riser = pickSound(roles: [.riser], at: ev.time, maxDur: min(5.0, ev.time)) {
                         addLane(riser, targetTime: ev.time, alignment: "peak_at_end", vol: 0.70,
                                 reason: "Riser dẫn vào cú cắt cảnh lớn tại \(formatTimePrecise(ev.time)).")
@@ -933,8 +1074,23 @@ enum VideoExporter {
         to outputURL: URL,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
+        try await export(videoAsset: AVURLAsset(url: videoURL), videoComposition: nil, lanes: lanes,
+                         originalVideoVolume: originalVideoVolume, muteOriginalVideo: muteOriginalVideo,
+                         to: outputURL, progress: progress)
+    }
+
+    /// Exports a timeline: a single file, or the composition of several clips with the
+    /// `videoComposition` that places them in one frame.
+    static func export(
+        videoAsset: AVAsset,
+        videoComposition: AVVideoComposition?,
+        lanes: [MixLane],
+        originalVideoVolume: Float,
+        muteOriginalVideo: Bool,
+        to outputURL: URL,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
         progress?(0.05)
-        let videoAsset = AVURLAsset(url: videoURL)
         let videoDurationCM = try await videoAsset.load(.duration)
         let srcVideoTracks = try await videoAsset.loadTracks(withMediaType: .video)
         guard let srcVideoTrack = srcVideoTracks.first else { throw ExportError.noVideoTrack }
@@ -957,25 +1113,40 @@ enum VideoExporter {
         }
 
         // 2. Build AVMutableComposition combining video + original audio + rendered SFX mix
-        let comp = AVMutableComposition()
         let fullRange = CMTimeRange(start: .zero, duration: videoDurationCM)
-
-        if let compVideo = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try compVideo.insertTimeRange(fullRange, of: srcVideoTrack, at: .zero)
-            compVideo.preferredTransform = prefTransform
-        }
-
+        let keepOriginalAudio = !muteOriginalVideo && originalVideoVolume > 0.005
         var audioParams: [AVMutableAudioMixInputParameters] = []
+        let comp: AVMutableComposition
 
-        // Original video audio track (if unmuted)
-        if !muteOriginalVideo && originalVideoVolume > 0.005 {
-            let origAudioTracks = (try? await videoAsset.loadTracks(withMediaType: .audio)) ?? []
-            for srcAudio in origAudioTracks {
-                if let compOrigAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                    try? compOrigAudio.insertTimeRange(fullRange, of: srcAudio, at: .zero)
-                    let param = AVMutableAudioMixInputParameters(track: compOrigAudio)
+        if let timeline = videoAsset as? AVComposition {
+            // A multi-clip timeline: copy it as is, so the track ids its videoComposition names still match.
+            comp = timeline.mutableCopy() as! AVMutableComposition
+            for t in comp.tracks(withMediaType: .audio) {
+                if keepOriginalAudio {
+                    let param = AVMutableAudioMixInputParameters(track: t)
                     param.setVolume(min(1.0, originalVideoVolume), at: .zero)
                     audioParams.append(param)
+                } else {
+                    comp.removeTrack(t)
+                }
+            }
+        } else {
+            comp = AVMutableComposition()
+            if let compVideo = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                try compVideo.insertTimeRange(fullRange, of: srcVideoTrack, at: .zero)
+                compVideo.preferredTransform = prefTransform
+            }
+
+            // Original video audio track (if unmuted)
+            if keepOriginalAudio {
+                let origAudioTracks = (try? await videoAsset.loadTracks(withMediaType: .audio)) ?? []
+                for srcAudio in origAudioTracks {
+                    if let compOrigAudio = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                        try? compOrigAudio.insertTimeRange(fullRange, of: srcAudio, at: .zero)
+                        let param = AVMutableAudioMixInputParameters(track: compOrigAudio)
+                        param.setVolume(min(1.0, originalVideoVolume), at: .zero)
+                        audioParams.append(param)
+                    }
                 }
             }
         }
@@ -1013,6 +1184,7 @@ enum VideoExporter {
         }
         session.outputURL = outputURL
         session.shouldOptimizeForNetworkUse = true
+        if let vc = videoComposition { session.videoComposition = vc }
         if !audioParams.isEmpty {
             let mix = AVMutableAudioMix()
             mix.inputParameters = audioParams

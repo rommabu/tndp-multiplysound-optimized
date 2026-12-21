@@ -95,6 +95,8 @@ struct VideoAnalysis {
     let filmstrip: [VideoThumbnail]
     let dominantViTags: [String]
     let overviewSummary: String
+    /// Where someone is talking in the original audio (Apple SoundAnalysis).
+    var speechRanges: [ClosedRange<Double>] = []
 
     var cutTimes: [Double] {
         events.filter { $0.kind == .cut }.map(\.time)
@@ -149,8 +151,15 @@ enum VideoAnalyzer {
     ]
 
     static func analyze(url: URL, progress: (@Sendable (String, Double) -> Void)? = nil) async throws -> VideoAnalysis {
+        try await analyze(asset: AVURLAsset(url: url), url: url, videoComposition: nil, displaySize: nil, progress: progress)
+    }
+
+    /// Analyzes any asset, such as the composition of a multi-clip timeline. `url` only names it;
+    /// `videoComposition` (when the timeline needs one, ideally a small one) is used for frames so they
+    /// look as they play; `displaySize` is the timeline's real frame size.
+    static func analyze(asset: AVAsset, url: URL, videoComposition: AVVideoComposition?, displaySize: CGSize?,
+                        progress: (@Sendable (String, Double) -> Void)? = nil) async throws -> VideoAnalysis {
         progress?("Đang đọc thông số video…", 0.05)
-        let asset = AVURLAsset(url: url)
         let durCM = try await asset.load(.duration)
         let duration = max(0.2, CMTimeGetSeconds(durCM))
         guard duration.isFinite, duration > 0.1 else {
@@ -162,7 +171,7 @@ enum VideoAnalyzer {
 
         let natSize = (try? await vTrack.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080)
         let prefTransform = (try? await vTrack.load(.preferredTransform)) ?? .identity
-        let transformed = natSize.applying(prefTransform)
+        let transformed = displaySize ?? natSize.applying(prefTransform)
         let width = max(1, Int(abs(transformed.width).rounded()))
         let height = max(1, Int(abs(transformed.height).rounded()))
         let nomFPS = Double((try? await vTrack.load(.nominalFrameRate)) ?? 30)
@@ -172,7 +181,7 @@ enum VideoAnalyzer {
         let hasAudio = !aTracks.isEmpty
 
         progress?("Đang quét khung hình, phát hiện điểm cắt & chuyển động…", 0.15)
-        let metrics = scanVisualMetrics(asset: asset, videoTrack: vTrack, duration: duration)
+        let metrics = scanVisualMetrics(asset: asset, videoTrack: vTrack, videoComposition: videoComposition, duration: duration)
 
         progress?("Đang phân tích cảnh quay & tạo dải phim (filmstrip)…", 0.45)
         var detectedEvents = detectVisualEvents(from: metrics, duration: duration)
@@ -182,6 +191,7 @@ enum VideoAnalyzer {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
+        generator.videoComposition = videoComposition
         generator.maximumSize = CGSize(width: 384, height: 216)
         let tol = CMTime(seconds: 0.08, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tol
@@ -296,6 +306,7 @@ enum VideoAnalyzer {
 
         // Audio analysis
         var audioPeaks: [Float] = []
+        var speech: [ClosedRange<Double>] = []
         var meanRMS: Double = 0
         var detectedKey: MusicalKey? = nil
         var detectedBPM: Int? = nil
@@ -304,6 +315,8 @@ enum VideoAnalyzer {
             progress?("Đang phân tích âm thanh gốc của video…", 0.85)
             let audioRes = analyzeAudioTrack(asset: asset, audioTracks: aTracks, duration: duration)
             audioPeaks = audioRes.peaks
+            progress?("Đang tìm đoạn có lời thoại…", 0.9)
+            speech = SpeechDetector.detect(asset: asset, audioTracks: aTracks)
             meanRMS = audioRes.meanRMS
             detectedKey = audioRes.key
             detectedBPM = audioRes.bpm
@@ -333,6 +346,8 @@ enum VideoAnalyzer {
         if titleCount > 0 { summaryParts.append("\(titleCount) cảnh tiêu đề/logo") }
         if !dominantViTags.isEmpty { summaryParts.append("bối cảnh: \(dominantViTags.prefix(4).joined(separator: ", "))") }
         if let k = detectedKey { summaryParts.append("âm gốc nghiêng tông \(k.shortName)") }
+        let speechSecs = speech.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+        if speechSecs > 0.5 { summaryParts.append(String(format: "có thoại %.0fs", speechSecs)) }
 
         progress?("Hoàn tất nhận dạng video!", 1.0)
         return VideoAnalysis(
@@ -350,21 +365,34 @@ enum VideoAnalyzer {
             shots: shots,
             filmstrip: filmstrip,
             dominantViTags: dominantViTags,
-            overviewSummary: summaryParts.joined(separator: " · ")
+            overviewSummary: summaryParts.joined(separator: " · "),
+            speechRanges: speech
         )
     }
 
     // MARK: - Visual Frame Reader
 
-    private static func scanVisualMetrics(asset: AVAsset, videoTrack: AVAssetTrack, duration: Double) -> [FrameMetric] {
+    private static func scanVisualMetrics(asset: AVAsset, videoTrack: AVAssetTrack, videoComposition: AVVideoComposition?, duration: Double) -> [FrameMetric] {
         guard let reader = try? AVAssetReader(asset: asset) else { return [] }
         let settings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: 160,
             kCVPixelBufferHeightKey as String: 90,
         ]
-        let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: settings)
-        output.alwaysCopiesSampleData = false
+        let output: AVAssetReaderOutput
+        if let vc = videoComposition {
+            // The composition already renders small; only the pixel format is asked for here.
+            let o = AVAssetReaderVideoCompositionOutput(
+                videoTracks: [videoTrack],
+                videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            o.videoComposition = vc
+            o.alwaysCopiesSampleData = false
+            output = o
+        } else {
+            let o = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: settings)
+            o.alwaysCopiesSampleData = false
+            output = o
+        }
         guard reader.canAdd(output) else { return [] }
         reader.add(output)
         guard reader.startReading() else { return [] }

@@ -295,7 +295,7 @@ struct DragCard: View {
                 .strokeBorder(color.opacity(0.6), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
         )
         .onHover { hover = $0 }
-        .onDrag { fileDragProvider(url) }
+        .fileDragSource(url)
         .help(url.lastPathComponent)
     }
 }

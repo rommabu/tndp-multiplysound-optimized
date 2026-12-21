@@ -223,6 +223,8 @@ struct StackLane: Identifiable, Codable, Hashable {
     var fadeOut: Double? = nil
     /// Why the AI put this layer here
     var note: String? = nil
+    /// What the app measured behind this layer (anchor, matched tags, rank, alternatives).
+    var why: LaneWhy? = nil
 
     func effectiveLength(fileDuration: Double) -> Double {
         guard let l = length, l > 0 else { return fileDuration }

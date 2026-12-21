@@ -48,28 +48,34 @@ struct VideoPlayerSurface: NSViewRepresentable {
 struct VideoStudioView: View {
     @EnvironmentObject var store: LibraryStore
     @EnvironmentObject var audio: AudioManager
-    @EnvironmentObject var clock: PlaybackClock
+    // No PlaybackClock here on purpose: it ticks 30×/s during playback, and observing it would
+    // re-render this whole studio (timeline, waveforms, AI panel) every frame. Time-dependent
+    // bits are wrapped in `LiveTime`, which re-renders alone.
 
     @State private var pps: Double = 46
     @State private var cursor: Double = 0
     @State private var showAISettings = false
     @State private var showQuickInsert = false
+    @State private var showExplain = false
     @State private var timelineViewportWidth: CGFloat = 820
     @State private var isDropTargeted = false
 
     private let rulerH: CGFloat = 26
     private let filmstripH: CGFloat = 56
+    private let clipTrackH: CGFloat = 34
     private let origAudioH: CGFloat = 44
     private let laneH: CGFloat = 66
     private let headerW: CGFloat = 250
     private let videoCyan = Color.cyan
 
+    /// Current time for actions (not observed: read once when a button is pressed).
     private var activeTime: Double {
-        audio.isStackPlaying ? clock.stackTime : cursor
+        audio.isStackPlaying ? audio.clock.stackTime : cursor
     }
 
     private var videoDuration: Double {
-        store.videoAnalysis?.duration ?? max(store.stackLength, 15)
+        let d = store.timelineDuration
+        return d > 0 ? d : max(store.stackLength, 15)
     }
 
     private var contentWidth: CGFloat {
@@ -96,8 +102,12 @@ struct VideoStudioView: View {
         .sheet(isPresented: $showAISettings) {
             AISettingsSheet().environmentObject(store)
         }
+        .sheet(isPresented: $showExplain) {
+            AIExplainSheet().environmentObject(store).environmentObject(audio)
+        }
         .onChange(of: store.videoAnalysis?.duration) { _, newDur in
-            if let d = newDur, d > 1 {
+            // Re-analysis after an edit keeps the zoom and playhead; only a newly opened video resets them.
+            if let d = newDur, d > 1, store.videoTimelineUndo.isEmpty {
                 fitZoom(for: d)
                 cursor = 0
             }
@@ -191,11 +201,10 @@ struct VideoStudioView: View {
                 }
                 .frame(maxWidth: 920, maxHeight: 380)
                 .dropDestination(for: URL.self) { urls, _ in
-                    if let vid = urls.first(where: { LibraryStore.isVideoFile($0) }) {
-                        store.loadVideo(vid, switchToStudio: true)
-                        return true
-                    }
-                    return false
+                    let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                    guard !vids.isEmpty else { return false }
+                    store.addVideoClips(vids)
+                    return true
                 } isTargeted: { targeted in
                     isDropTargeted = targeted
                 }
@@ -223,7 +232,7 @@ struct VideoStudioView: View {
     private var topVideoAndAIDeck: some View {
         HStack(alignment: .top, spacing: 14) {
             videoMonitorColumn
-                .frame(minWidth: 380, idealWidth: 470, maxWidth: 580)
+                .frame(minWidth: 250, idealWidth: 470, maxWidth: 580)
             aiRecognitionAndControlsCard
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -236,23 +245,26 @@ struct VideoStudioView: View {
         VStack(spacing: 8) {
             ZStack {
                 VideoPlayerSurface(player: audio.videoPlayer)
-                if LibraryStore.suspendPersistence,
-                   let va = store.videoAnalysis,
-                   let nearest = va.filmstrip.min(by: { abs($0.time - activeTime) < abs($1.time - activeTime) }) {
-                    Image(nsImage: nearest.image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if LibraryStore.suspendPersistence, let va = store.videoAnalysis {
+                    LiveTime(cursor: cursor) { t in
+                        if let nearest = va.filmstrip.min(by: { abs($0.time - t) < abs($1.time - t) }) {
+                            Image(nsImage: nearest.image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(Color.black)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
                 }
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
 
                 // HUD Overlays
+                LiveTime(cursor: cursor) { t in
                 VStack {
                     HStack(alignment: .top) {
-                        if let shotCaption = currentShotHUDText {
+                        if let shotCaption = currentShotHUDText(at: t) {
                             Text(shotCaption)
                                 .font(.system(size: 11, weight: .semibold))
                                 .padding(.horizontal, 8)
@@ -272,7 +284,7 @@ struct VideoStudioView: View {
                     }
                     Spacer()
                     HStack {
-                        if let nearEv = currentNearbyEvent {
+                        if let nearEv = currentNearbyEvent(at: t) {
                             HStack(spacing: 4) {
                                 Image(systemName: nearEv.kind.icon)
                                 Text(nearEv.kind.label)
@@ -284,7 +296,7 @@ struct VideoStudioView: View {
                             .foregroundStyle(.white)
                         }
                         Spacer()
-                        Text("\(formatTimePrecise(activeTime)) / \(formatTimePrecise(videoDuration))")
+                        Text("\(formatTimePrecise(t)) / \(formatTimePrecise(videoDuration))")
                             .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -293,19 +305,20 @@ struct VideoStudioView: View {
                     }
                 }
                 .padding(8)
+                }
                 .allowsHitTesting(false)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .dropDestination(for: URL.self) { urls, _ in
-                if let vid = urls.first(where: { LibraryStore.isVideoFile($0) }) {
-                    store.loadVideo(vid, switchToStudio: true)
-                    return true
-                }
-                return false
+                let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                guard !vids.isEmpty else { return false }
+                store.addVideoClips(vids)
+                return true
             }
 
             // Transport & Video Audio Controls
-            HStack(spacing: 8) {
+            AdaptiveRow { compact in
+            HStack(spacing: compact ? 5 : 8) {
                 Button {
                     scrub(to: 0)
                 } label: { Image(systemName: "backward.end.fill") }
@@ -325,7 +338,7 @@ struct VideoStudioView: View {
                 } label: {
                     Label(audio.isStackPlaying ? "Dừng" : "Phát",
                           systemImage: audio.isStackPlaying ? "stop.fill" : "play.fill")
-                        .frame(minWidth: 64)
+                        .frame(minWidth: compact ? 0 : 64)
                 }
                 .buttonStyle(.borderedProminent)
                 .help("Phát đồng bộ Video + các lớp Stack bên dưới (⇧⌘P)")
@@ -349,17 +362,25 @@ struct VideoStudioView: View {
                 .buttonStyle(.plain)
                 .help("Bật/tắt tiếng gốc của video")
 
-                Slider(value: $audio.videoVolume, in: 0...1)
-                    .controlSize(.mini)
-                    .frame(width: 64)
-                    .disabled(audio.videoMuted)
-                    .help("Âm lượng tiếng gốc video")
+                if !compact {
+                    Slider(value: $audio.videoVolume, in: 0...1)
+                        .controlSize(.mini)
+                        .frame(width: 64)
+                        .disabled(audio.videoMuted)
+                        .help("Âm lượng tiếng gốc video")
+                }
 
                 Spacer(minLength: 4)
 
+                Button { store.openAddVideoClipsPanel() } label: {
+                    Label("Thêm clip", systemImage: "plus.rectangle.on.rectangle").compactLabel(compact)
+                }
+                    .controlSize(.small)
+                    .help("Nối thêm video vào cuối timeline")
+
                 Button("Đổi…") { store.openVideoPanel() }
                     .controlSize(.small)
-                    .help("Chọn file video khác")
+                    .help("Mở video khác (bắt đầu timeline mới)")
 
                 Button {
                     store.clearVideo()
@@ -367,12 +388,12 @@ struct VideoStudioView: View {
                 .buttonStyle(.plain)
                 .help("Đóng video hiện tại (giữ nguyên các lớp Stack)")
             }
+            }
         }
     }
 
-    private var currentShotHUDText: String? {
+    private func currentShotHUDText(at t: Double) -> String? {
         guard let va = store.videoAnalysis else { return store.videoURL?.lastPathComponent }
-        let t = activeTime
         if let s = va.shots.first(where: { t >= $0.start && t <= $0.end }) {
             let tagStr = s.viTags.isEmpty ? "" : " · \(s.viTags.prefix(2).joined(separator: ", "))"
             return "Cảnh \(s.index)/\(va.shots.count)\(tagStr)"
@@ -380,9 +401,8 @@ struct VideoStudioView: View {
         return va.url.lastPathComponent
     }
 
-    private var currentNearbyEvent: VideoEvent? {
+    private func currentNearbyEvent(at t: Double) -> VideoEvent? {
         guard let va = store.videoAnalysis else { return nil }
-        let t = activeTime
         return va.events.first { abs($0.time - t) <= 0.22 }
     }
 
@@ -437,7 +457,7 @@ struct VideoStudioView: View {
                     }
                 } else if let va = store.videoAnalysis {
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
+                        FlowLayout(spacing: 6, lineSpacing: 5) {
                             Pill(text: "\(va.shots.count) cảnh quay", color: videoCyan, filled: true)
                             Pill(text: "\(va.cutTimes.count) điểm cắt", color: VideoEvent.Kind.cut.color, systemImage: "scissors")
                             let mCount = va.events.filter { $0.kind == .motionPeak }.count
@@ -485,31 +505,18 @@ struct VideoStudioView: View {
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.035)))
                 }
 
-                // 2. Sound Design Mode & Density
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Kiểu ghép âm thanh").font(.caption.bold())
-                        Picker("", selection: $store.videoSFXMode) {
-                            ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Mật độ SFX").font(.caption.bold())
-                        Picker("", selection: $store.videoSFXDensity) {
-                            ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 215)
-                    }
+                // 2. Sound Design Mode & Density (side by side when there is room, stacked when not;
+                // as plain pop-up menus when even one segmented row would not fit)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { modePicker(); densityPicker() }
+                    VStack(alignment: .leading, spacing: 8) { modePicker(); densityPicker() }
+                    VStack(alignment: .leading, spacing: 8) { modePicker(menu: true); densityPicker(menu: true) }
                 }
 
                 // 3. Sound Library Source Selector + Optional Direction Note
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8, lineSpacing: 6) {
                     Text("Kho SFX/Nhạc:").font(.caption.bold())
+                        .frame(height: 22)
                     Picker("", selection: $store.composeSourceMode) {
                         ForEach(ComposeSourceMode.allCases) { m in Text(m.label).tag(m) }
                     }
@@ -529,8 +536,6 @@ struct VideoStudioView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    Spacer()
-
                     Picker("AI", selection: $store.aiEngine) {
                         ForEach(AIEngine.allCases) { e in Text(e.label).tag(e) }
                     }
@@ -541,8 +546,7 @@ struct VideoStudioView: View {
 
                 if store.composeSourceMode == .customPacks {
                     let visiblePacks = store.allPacks.filter { !store.hiddenPacks.contains($0.name) }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 5) {
+                    FlowLayout(spacing: 5, lineSpacing: 5) {
                             ForEach(visiblePacks) { p in
                                 let on = !store.composeDisabledPacks.contains(p.name)
                                 let tint = p.personal ? videoCyan : Theme.accent
@@ -560,7 +564,6 @@ struct VideoStudioView: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                        }
                     }
                 }
 
@@ -569,56 +572,26 @@ struct VideoStudioView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5))
 
-                // 4. Generate CTA Row
-                HStack(spacing: 10) {
-                    Toggle("Giữ lớp cũ (chồng thêm)", isOn: $store.appendVideoSFXToExistingStack)
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                        .font(.caption)
-
-                    if let err = store.composeError {
-                        Label(err, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                    } else if store.isComposing {
-                        ComposeProgressLabel()
+                // 4. Generate CTA Row (the buttons move under the status line when narrow)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        composeStatus
+                        Spacer()
+                        composeButtons
                     }
-
-                    Spacer()
-
-                    if store.previousStack != nil && !store.isComposing {
-                        Button("Hoàn tác") { store.undoArrangement() }
-                            .controlSize(.small)
-                    }
-
-                    if store.isComposing {
-                        Button("Huỷ") { store.cancelCompose() }
-                            .controlSize(.small)
-                    }
-
-                    Button {
-                        store.composeVideoSFX(autoplay: true)
-                    } label: {
-                        HStack(spacing: 6) {
-                            if store.isComposing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "wand.and.stars")
-                            }
-                            Text(store.isComposing ? "Đang phân tích & ghép…" : "AI Phân tích & Thêm SFX")
-                                .fontWeight(.semibold)
+                    VStack(alignment: .leading, spacing: 8) {
+                        composeStatus
+                        HStack(spacing: 10) {
+                            Spacer(minLength: 0)
+                            composeButtons
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.isComposing || store.videoURL == nil)
                 }
+
 
                 if let arr = store.lastVideoArrangement {
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
+                        FlowLayout(spacing: 6, lineSpacing: 4) {
                             Text(arr.title).font(.caption.bold()).foregroundStyle(Theme.accent)
                             Pill(text: arr.engine, color: videoCyan)
                             Pill(text: "\(arr.key.shortName) · \(arr.bpm) BPM", color: .secondary)
@@ -641,6 +614,99 @@ struct VideoStudioView: View {
         .panel()
     }
 
+    private var composeStatus: some View {
+        HStack(spacing: 10) {
+            Toggle("Giữ lớp cũ (chồng thêm)", isOn: $store.appendVideoSFXToExistingStack)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.caption)
+                .fixedSize()
+
+            if let err = store.composeError {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            } else if store.isComposing {
+                ComposeProgressLabel()
+            }
+        }
+    }
+
+    private var composeButtons: some View {
+        HStack(spacing: 10) {
+            if store.previousStack != nil && !store.isComposing {
+                Button("Hoàn tác") { store.undoArrangement() }
+                    .controlSize(.small)
+            }
+
+            if store.isComposing {
+                Button("Huỷ") { store.cancelCompose() }
+                    .controlSize(.small)
+            }
+
+            Button {
+                store.composeVideoSFX(autoplay: true)
+            } label: {
+                HStack(spacing: 6) {
+                    if store.isComposing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    Text(store.isComposing ? "Đang phân tích & ghép…" : "AI Phân tích & Thêm SFX")
+                        .fontWeight(.semibold)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isComposing || store.videoURL == nil)
+        }
+    }
+
+    private func modePicker(menu: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Kiểu ghép âm thanh").font(.caption.bold())
+            if menu {
+                Picker("", selection: $store.videoSFXMode) {
+                    ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            } else {
+                Picker("", selection: $store.videoSFXMode) {
+                    ForEach(VideoSFXMode.allCases) { m in Text(m.label).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+
+    private func densityPicker(menu: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Mật độ SFX").font(.caption.bold())
+            if menu {
+                Picker("", selection: $store.videoSFXDensity) {
+                    ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            } else {
+                Picker("", selection: $store.videoSFXDensity) {
+                    ForEach(VideoSFXDensity.allCases) { d in Text(d.label).tag(d) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+
     // MARK: - Bottom Deck: Synchronized Multi-Track Stack Directly Under Video
 
     private var bottomStackTimelineDeck: some View {
@@ -652,19 +718,31 @@ struct VideoStudioView: View {
     }
 
     private var timelineToolbar: some View {
-        HStack(spacing: 10) {
+        AdaptiveRow { compact in timelineToolbarRow(compact: compact) }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.black.opacity(0.24))
+    }
+
+    private func timelineToolbarRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? 7 : 10) {
             HStack(spacing: 6) {
                 Image(systemName: "square.stack.3d.up.fill").foregroundStyle(Theme.accent)
-                Text("Stack dưới Video")
-                    .font(.callout.bold())
+                if !compact {
+                    Text("Stack dưới Video")
+                        .font(.callout.bold())
+                        .fixedSize()
+                }
                 Pill(text: "\(store.stack.count) lớp", color: Theme.accent)
             }
 
             Button {
                 showQuickInsert.toggle()
             } label: {
-                Label("Thêm SFX tại \(formatTimePrecise(activeTime))", systemImage: "plus.circle.fill")
-                    .font(.caption.weight(.semibold))
+                LiveTime(cursor: cursor) { t in
+                    Label(compact ? "Thêm SFX" : "Thêm SFX tại \(formatTimePrecise(t))", systemImage: "plus.circle.fill")
+                        .font(.caption.weight(.semibold))
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -674,15 +752,27 @@ struct VideoStudioView: View {
                     .environmentObject(audio)
             }
 
+            Button {
+                showExplain = true
+            } label: {
+                Label("Vì sao AI chọn?", systemImage: "questionmark.bubble")
+                    .font(.caption.weight(.semibold))
+                    .compactLabel(compact)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.stack.isEmpty || store.videoAnalysis == nil)
+            .help("Xem từng lớp SFX/nhạc bám vào mốc nào trên video, khớp cảnh ra sao và đổi sang âm khác")
+
             Divider().frame(height: 18)
 
-            Toggle("Bắt điểm cắt", isOn: $store.snapToVideoCuts)
+            Toggle(compact ? "Điểm cắt" : "Bắt điểm cắt", isOn: $store.snapToVideoCuts)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .font(.caption)
                 .help("Khi kéo lớp âm thanh, tự hút chính xác vào các điểm chuyển cảnh / chớp sáng của video")
 
-            Toggle("Bắt nhịp", isOn: $store.stackSnap)
+            Toggle(compact ? "Nhịp" : "Bắt nhịp", isOn: $store.stackSnap)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .font(.caption)
@@ -698,7 +788,7 @@ struct VideoStudioView: View {
             Image(systemName: "minus.magnifyingglass").font(.caption).foregroundStyle(.secondary)
             Slider(value: $pps, in: 12...180)
                 .controlSize(.small)
-                .frame(width: 82)
+                .frame(width: compact ? 60 : 82)
             Image(systemName: "plus.magnifyingglass").font(.caption).foregroundStyle(.secondary)
 
             Spacer()
@@ -713,7 +803,7 @@ struct VideoStudioView: View {
                     Button {
                         store.exportVideoWithSFX()
                     } label: {
-                        Label("Xuất Video kèm SFX…", systemImage: "film.fill")
+                        Label(compact ? "Xuất Video" : "Xuất Video kèm SFX…", systemImage: "film.fill")
                             .fontWeight(.medium)
                     }
                     .buttonStyle(.borderedProminent)
@@ -723,14 +813,15 @@ struct VideoStudioView: View {
                     .help("Xuất ra file Video MP4/MOV đã ghép hoàn chỉnh các lớp SFX & nhạc")
                 }
 
-                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film") }
+                Button { store.exportFCPXML() } label: { Label("FCPXML", systemImage: "film").compactLabel(compact) }
                     .controlSize(.small)
                     .disabled(store.stack.isEmpty && store.videoURL == nil)
                     .help("Xuất timeline (gồm cả video + từng lớp SFX riêng lẻ) sang Final Cut Pro / DaVinci Resolve")
 
-                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up") }
+                Button { store.exportStack() } label: { Label("Xuất WAV", systemImage: "square.and.arrow.up").compactLabel(compact) }
                     .controlSize(.small)
                     .disabled(store.stack.isEmpty)
+                    .help("Xuất WAV")
             }
 
             Menu {
@@ -753,9 +844,45 @@ struct VideoStudioView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color.black.opacity(0.24))
+    }
+
+    // MARK: - Clip editing (split / delete / undo)
+
+    private var clipTrackHeader: some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(Color.blue).frame(width: 4, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Clip video").font(.system(size: 11.5, weight: .semibold))
+                Text("\(store.videoClips.count) clip · \(formatTimePrecise(store.timelineDuration))")
+                    .font(.system(size: 9.5)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 2)
+            Group {
+                Button { store.openAddVideoClipsPanel() } label: { Image(systemName: "plus") }
+                    .help("Thêm clip vào cuối timeline")
+                Button { store.splitVideoClip(at: activeTime) } label: { Image(systemName: "scissors") }
+                    .keyboardShortcut("b", modifiers: [.command])
+                    .help("Tách clip tại đầu phát (⌘B)")
+                Button {
+                    if let id = store.selectedVideoClipID { store.deleteVideoClip(id) }
+                } label: { Image(systemName: "trash") }
+                    .keyboardShortcut(.delete, modifiers: [.command])
+                    .disabled(store.selectedVideoClipID == nil || store.videoClips.count < 2)
+                    .help("Xoá clip đang chọn, phần sau tự dồn lại (⌘⌫)")
+                Button {
+                    if let id = store.selectedVideoClipID { store.duplicateVideoClip(id) }
+                } label: { Image(systemName: "plus.square.on.square") }
+                    .disabled(store.selectedVideoClipID == nil)
+                    .help("Nhân bản clip đang chọn")
+                Button { store.undoVideoTimelineEdit() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(store.videoTimelineUndo.isEmpty)
+                    .help("Hoàn tác thao tác dựng gần nhất (⌥⌘Z)")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .font(.system(size: 11))
+        }
     }
 
     private var synchronizedTimelineTracks: some View {
@@ -775,6 +902,11 @@ struct VideoStudioView: View {
                         .frame(height: rulerH)
 
                         if store.videoURL != nil {
+                            clipTrackHeader
+                                .padding(.horizontal, 8)
+                                .frame(height: clipTrackH)
+                            Divider().opacity(0.35)
+
                             // Filmstrip track header
                             HStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 2).fill(videoCyan).frame(width: 4, height: 38)
@@ -862,6 +994,19 @@ struct VideoStudioView: View {
 
                                 // 2. Video Filmstrip + Detected Event Pins
                                 if store.videoURL != nil {
+                                    VideoClipTrack(
+                                        clips: store.videoClips,
+                                        selectedID: store.selectedVideoClipID,
+                                        pps: pps,
+                                        width: contentWidth,
+                                        onSelect: { store.selectedVideoClipID = $0 },
+                                        onSeek: { t in scrub(to: t) },
+                                        onTrim: { id, s, e in store.trimVideoClip(id, sourceStart: s, sourceEnd: e) },
+                                        onMove: { id, pos in store.moveVideoClip(id, to: pos) }
+                                    )
+                                    .frame(width: contentWidth, height: clipTrackH)
+                                    Divider().opacity(0.35)
+
                                     VideoFilmstripTrack(
                                         analysis: store.videoAnalysis,
                                         duration: videoDuration,
@@ -918,11 +1063,18 @@ struct VideoStudioView: View {
                         .frame(width: contentWidth, alignment: .topLeading)
                         .dropDestination(for: URL.self) { urls, loc in
                             var ok = false
+                            let vids = urls.filter { LibraryStore.isVideoFile($0) }
+                            if !vids.isEmpty {
+                                // Dropped video goes in at the clip boundary nearest the drop point.
+                                let t = max(0, Double(loc.x) / pps)
+                                let starts = store.videoClips.startTimes
+                                let ends = zip(starts, store.videoClips).map { $0 + $1.length }
+                                let edges = [0.0] + ends
+                                let at = edges.indices.min(by: { abs(edges[$0] - t) < abs(edges[$1] - t) }) ?? store.videoClips.count
+                                store.addVideoClips(vids, at: at)
+                                return true
+                            }
                             for u in urls {
-                                if LibraryStore.isVideoFile(u) {
-                                    store.loadVideo(u, switchToStudio: true)
-                                    return true
-                                }
                                 if let (it, r) = store.item(forURL: u) {
                                     var off = max(0, Double(loc.x) / pps)
                                     if store.snapToVideoCuts, let va = store.videoAnalysis {
@@ -1158,7 +1310,7 @@ struct QuickInsertSFXPopover: View {
                         var lane = StackLane(
                             itemID: it.id,
                             offset: (aligned.offset * 100).rounded() / 100,
-                            volume: 0.82,
+                            volume: min(1.2, 0.82 * SoundProfiler.shared.levelGain(it)),
                             length: aligned.length,
                             fadeIn: aligned.fadeIn,
                             fadeOut: aligned.fadeOut,
@@ -1178,5 +1330,18 @@ struct QuickInsertSFXPopover: View {
         }
         .padding(12)
         .frame(width: 440, height: 390)
+    }
+}
+
+
+/// Re-renders only its own content when the playback clock ticks, so heavy parents don't redraw at 30 fps.
+struct LiveTime<Content: View>: View {
+    let cursor: Double
+    @ViewBuilder let content: (Double) -> Content
+    @EnvironmentObject var audio: AudioManager
+    @EnvironmentObject var clock: PlaybackClock
+
+    var body: some View {
+        content(audio.isStackPlaying ? clock.stackTime : cursor)
     }
 }
