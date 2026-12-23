@@ -1350,7 +1350,7 @@ const App: React.FC = () => {
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand-badge">
-            <div className="brand-logo">♪</div>
+            <img className="brand-logo" src="../build/icon.png" alt="" />
             <div className="brand-titles">
               <div className="brand-name">ToneCut</div>
               <div className="brand-sub">

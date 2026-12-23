@@ -19,9 +19,12 @@ swift build -c release --disable-sandbox
 BIN="$ROOT/.build/release/ScoreStudio"
 
 if [ ! -f "$ROOT/build/AppIcon.icns" ]; then
-  mkdir -p build
-  swiftc -O scripts/make_icon.swift -o build/make_icon
-  ./build/make_icon build/AppIcon.iconset
+  # Rebuild from the 1024 px master logo
+  mkdir -p build/AppIcon.iconset
+  for s in 16 32 128 256 512; do
+    sips -z $s $s build/AppIcon.png --out build/AppIcon.iconset/icon_${s}x${s}.png >/dev/null
+    sips -z $((s * 2)) $((s * 2)) build/AppIcon.png --out build/AppIcon.iconset/icon_${s}x${s}@2x.png >/dev/null
+  done
   python3 scripts/pack_icns.py build/AppIcon.iconset build/AppIcon.icns
 fi
 
