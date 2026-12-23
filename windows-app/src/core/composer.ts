@@ -659,7 +659,7 @@ function stripCodeFences(raw: string): string {
   return s;
 }
 
-const MUSIC_SYSTEM_PROMPT = `You are an expert film-score arranger inside TNDP x FCXPVN x Multiplysound. You build cinematic cues by LAYERING pre-recorded sounds from the user's libraries (both "multiply" multi-key packs and "user_added" custom folders).
+const MUSIC_SYSTEM_PROMPT = `You are an expert film-score arranger inside ToneCut. You build cinematic cues by LAYERING pre-recorded sounds from the user's libraries (both "multiply" multi-key packs and "user_added" custom folders).
 Rules:
 - Choose ONE cue key (key_root + key_mode) and bpm. Multi-key items automatically adapt to the cue key; atonal items fit any key; items with "fixed_key" must match the cue key (or relative major/minor).
 - Risers peak at the VERY END of the file: place risers so start + duration == climax/hit start, and do not trim risers.
@@ -668,7 +668,7 @@ Rules:
 Return ONLY valid JSON:
 {"title":"...","summary":"...","key_root":"A","key_mode":"minor","bpm":120,"duration":30,"sections":[{"name":"Mở màn","start":0,"end":10,"energy":0.4,"description":"..."}],"layers":[{"sound_id":"s1","start":0,"length":20,"volume":0.6,"fade_in":1.5,"fade_out":2.0,"reason":"..."}]}`;
 
-const VIDEO_SYSTEM_PROMPT = `You are an award-winning film sound designer inside TNDP x FCXPVN x Multiplysound. Analyze the video shots, keyframes, and exact cut/motion/flash/title timestamps, and place frame-accurate SFX layers.
+const VIDEO_SYSTEM_PROMPT = `You are an award-winning film sound designer inside ToneCut. Analyze the video shots, keyframes, and exact cut/motion/flash/title timestamps, and place frame-accurate SFX layers.
 Alignment rules for each layer:
 - "hit_at_start": Hits, Booms, Clicks start RIGHT ON target_time.
 - "peak_at_end": Risers end RIGHT ON target_time (app computes offset = target_time - duration).

@@ -2117,7 +2117,7 @@ enum OpenAIComposer {
 // MARK: - Local Private Secret Store (zero macOS Keychain prompts across ad-hoc rebuilds)
 
 enum Keychain {
-    static let service = "com.tainguyen.scorestudio"
+    static let service = "com.rommabu.tonecut"
     nonisolated(unsafe) private static var memoryCache: [String: String] = [:]
     nonisolated(unsafe) private static var fileLoaded = false
 

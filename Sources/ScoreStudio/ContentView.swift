@@ -67,7 +67,7 @@ struct ContentView: View {
         .onChange(of: store.showInspector) { _, shown in if shown { autoHidInspector = false } }
         .onChange(of: columns) { _, c in if c != .detailOnly { autoHidSidebar = false } }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Tìm âm thanh (cello, riser, piano…)")
-        .navigationTitle("TNDP x FCXPVN x Multiplysound")
+        .navigationTitle("ToneCut")
         .navigationSubtitle(subtitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

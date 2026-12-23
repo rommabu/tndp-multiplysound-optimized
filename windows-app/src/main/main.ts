@@ -29,7 +29,7 @@ const DROPBOX_LIBRARY_URL =
 
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'fcxp',
+    scheme: 'sfxmedia',
     privileges: {
       standard: true,
       secure: true,
@@ -43,13 +43,36 @@ protocol.registerSchemesAsPrivileged([
 const isSnapshot = process.argv.includes('--snapshot');
 const isSelfTest = process.argv.includes('--selftest');
 
+/**
+ * The app used to ship under another name, and Electron keys userData by name. Copy the old
+ * settings and keys over on first launch. "Local State" holds the key safeStorage encrypts with,
+ * so it must be in place before Chromium reads it: call this before the app is ready.
+ */
+function importLegacyUserData(): void {
+  const oldDir = path.join(app.getPath('appData'), 'TNDP x FCXPVN x Multiplysound');
+  const newDir = app.getPath('userData');
+  if (oldDir === newDir || !fs.existsSync(oldDir)) return;
+  if (fs.existsSync(path.join(newDir, 'settings.json')) || fs.existsSync(path.join(newDir, 'secrets.json'))) return;
+  try {
+    fs.mkdirSync(newDir, { recursive: true });
+    for (const name of ['Local State', 'settings.json', 'secrets.json']) {
+      const from = path.join(oldDir, name);
+      if (fs.existsSync(from)) fs.copyFileSync(from, path.join(newDir, name));
+    }
+  } catch (err) {
+    console.error('Could not import settings from the previous app name:', err);
+  }
+}
+
+if (!isSnapshot && !isSelfTest) importLegacyUserData();
+
 function getAppRoot(): string {
   return path.resolve(__dirname, '..');
 }
 
 function getUserDataDir(): string {
   if (isSnapshot || isSelfTest) {
-    const tmp = path.join(os.tmpdir(), 'tndp-fcxpvn-multiplysound-test');
+    const tmp = path.join(os.tmpdir(), 'tonecut-test');
     fs.mkdirSync(tmp, { recursive: true });
     return tmp;
   }
@@ -247,8 +270,8 @@ function isNewerSemVer(remote: string, local: string): boolean {
 // MARK: - Automated Headless Self-Test (--selftest) for Local & Windows CI Verification
 
 async function runCliSelfTest(): Promise<void> {
-  console.log('Running TNDP x FCXPVN x Multiplysound Windows/Electron Self-Test...');
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fcxp-selftest-'));
+  console.log('Running ToneCut Windows/Electron Self-Test...');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sfx-selftest-'));
   try {
     const pack1 = path.join(tmpRoot, 'MainLib', 'FILM SCORE SOUND PACK pt 1', '1. Pads', 'Dark Pad');
     const pack2 = path.join(tmpRoot, 'MainLib', 'FILM SCORE SOUND PACK pt 2', '1. Melodic Hits', 'Big Hit');
@@ -356,7 +379,7 @@ async function runCliSelfTest(): Promise<void> {
 
     // 5. Test FCPXML 1.9 Exporter (with Windows path URL encoding & Video Spine)
     const xml = buildFCPXML(
-      'TNDP x FCXPVN x Multiplysound Windows Test',
+      'ToneCut Windows Test',
       [
         {
           filePath: path.join(userDir, 'Fast Cinematic Whoosh.wav'),
@@ -412,7 +435,7 @@ function createWindow(): void {
     height: 900,
     minWidth: 1160,
     minHeight: 700,
-    title: 'TNDP x FCXPVN x Multiplysound',
+    title: 'ToneCut',
     backgroundColor: '#121214',
     icon: fs.existsSync(iconFile) ? iconFile : undefined,
     autoHideMenuBar: true,
@@ -434,7 +457,7 @@ function createWindow(): void {
 
   if (isSnapshot) {
     const snapIdx = process.argv.indexOf('--snapshot');
-    const outPng = process.argv[snapIdx + 1] || path.join(os.tmpdir(), 'fcxp_win_snapshot.png');
+    const outPng = process.argv[snapIdx + 1] || path.join(os.tmpdir(), 'sfx_win_snapshot.png');
     mainWindow.webContents.on('did-finish-load', () => {
       setTimeout(async () => {
         try {
@@ -465,8 +488,8 @@ app.whenReady().then(async () => {
     return;
   }
 
-  // Register fcxp://local?path=... media streaming handler
-  protocol.handle('fcxp', (request) => {
+  // Register sfxmedia://local?path=... media streaming handler
+  protocol.handle('sfxmedia', (request) => {
     try {
       const u = new URL(request.url);
       const fp = u.searchParams.get('path') || '';
@@ -701,7 +724,7 @@ ipcMain.handle(
     const outPath = res.filePath;
 
     const tmpWav = opts.wavBytes
-      ? path.join(os.tmpdir(), `fcxp_mix_${Date.now()}.wav`)
+      ? path.join(os.tmpdir(), `sfx_mix_${Date.now()}.wav`)
       : null;
     if (tmpWav && opts.wavBytes) {
       await fs.promises.writeFile(tmpWav, Buffer.from(opts.wavBytes));
@@ -877,7 +900,7 @@ ipcMain.handle('check-for-updates', async (): Promise<{ hasUpdate: boolean; curr
   const resp = await net.fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
     headers: {
       Accept: 'application/vnd.github+json',
-      'User-Agent': `TNDPxFCXPVNxMultiplysound-Windows/${currentVersion}`,
+      'User-Agent': `ToneCut-Windows/${currentVersion}`,
     },
   });
   if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}`);
@@ -943,7 +966,7 @@ ipcMain.handle('install-update', async (_e, requestedUrl: string) => {
   // Portable builds can't replace themselves: save the new .exe to Downloads for the user.
   const destPath = isPortableBuild()
     ? path.join(app.getPath('downloads'), assetName)
-    : path.join(os.tmpdir(), `fcxp_update_${Date.now()}_${assetName}`);
+    : path.join(os.tmpdir(), `sfx_update_${Date.now()}_${assetName}`);
   mainWindow?.webContents.send('update-progress', { stage: 'Đang tải bản cập nhật…', percent: 5 });
 
   const resp = await net.fetch(downloadUrl);

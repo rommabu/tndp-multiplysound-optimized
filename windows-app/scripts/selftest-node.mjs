@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const outTest = path.join(os.tmpdir(), 'tndp_fcxpvn_core_test.cjs');
+const outTest = path.join(os.tmpdir(), 'sfx_core_test.cjs');
 
 const entryCode = `
 import * as fs from 'fs';
@@ -17,7 +17,7 @@ import { analyzeMonoSamples } from './src/core/keyDetector';
 import { composeOfflineMusic, composeOfflineVideoSFX, normalizeDeepSeekKey, normalizeOpenAIKey } from './src/core/composer';
 import { buildFCPXML } from './src/core/fcpxml';
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tndp-selftest-'));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sfx-selftest-'));
 try {
   const pack1 = path.join(tmpRoot, 'MainLib', 'FILM SCORE SOUND PACK pt 1', '1. Pads', 'Dark Pad');
   const pack2 = path.join(tmpRoot, 'MainLib', 'FILM SCORE SOUND PACK pt 2', '1. Melodic Hits', 'Big Hit');
@@ -109,7 +109,7 @@ try {
   if (videoArr.lanes.length < 3) throw new Error('Too few video SFX lanes');
   console.log('✓ [4/6] Video AI SFX Frame-Accurate Composer OK:', videoArr.lanes.length, 'lanes');
 
-  const xml = buildFCPXML('TNDP x FCXPVN x Multiplysound Test', [{
+  const xml = buildFCPXML('ToneCut Test', [{
     filePath: 'C:\\\\SFX\\\\Fast Cinematic Whoosh.wav',
     name: 'Fast Cinematic Whoosh',
     offset: 3.5,
@@ -127,7 +127,7 @@ try {
     hasAudio: true,
     volume: 0.85,
   });
-  if (!xml.includes('file:///C:/Videos/demo.mp4') || !xml.includes('TNDP x FCXPVN x Multiplysound')) {
+  if (!xml.includes('file:///C:/Videos/demo.mp4') || !xml.includes('ToneCut')) {
     throw new Error('Windows file:/// URI or brand missing in FCPXML: ' + xml);
   }
   console.log('✓ [5/6] Windows Drive Path FCPXML 1.9 Exporter OK (file:///C:/...)');

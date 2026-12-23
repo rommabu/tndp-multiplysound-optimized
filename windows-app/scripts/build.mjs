@@ -63,4 +63,4 @@ for (const cfg of ['update_config.json', 'remote_config.json']) {
   }
 }
 
-console.log('✓ Compiled TNDP x FCXPVN x Multiplysound (Windows/Cross-Platform Electron) into dist/');
+console.log('✓ Compiled ToneCut (Windows/Cross-Platform Electron) into dist/');

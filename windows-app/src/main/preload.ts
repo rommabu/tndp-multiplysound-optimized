@@ -43,4 +43,4 @@ const api = {
   windowControl: (action: 'minimize' | 'maximize' | 'close') => ipcRenderer.send('window-control', action),
 };
 
-contextBridge.exposeInMainWorld('fcxpAPI', api);
+contextBridge.exposeInMainWorld('appAPI', api);

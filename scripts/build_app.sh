@@ -1,9 +1,9 @@
 #!/bin/zsh
-# Build TNDP x FCXPVN x Multiplysound.app (release) into ./dist
+# Build ToneCut.app (release) into ./dist
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-APP="$ROOT/dist/TNDP x FCXPVN x Multiplysound.app"
+APP="$ROOT/dist/ToneCut.app"
 
 # Read version & build from update_config.json (if present)
 VER="1.2.0"
@@ -25,7 +25,7 @@ if [ ! -f "$ROOT/build/AppIcon.icns" ]; then
   python3 scripts/pack_icns.py build/AppIcon.iconset build/AppIcon.icns
 fi
 
-rm -rf "$ROOT/dist/Score Studio.app" "$ROOT/dist/FCXP x Multiplysound.app" "$APP"
+rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ScoreStudio"
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -37,9 +37,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>TNDP x FCXPVN x Multiplysound</string>
-  <key>CFBundleDisplayName</key><string>TNDP x FCXPVN x Multiplysound</string>
-  <key>CFBundleIdentifier</key><string>com.tainguyen.scorestudio</string>
+  <key>CFBundleName</key><string>ToneCut</string>
+  <key>CFBundleDisplayName</key><string>ToneCut</string>
+  <key>CFBundleIdentifier</key><string>com.rommabu.tonecut</string>
   <key>CFBundleExecutable</key><string>ScoreStudio</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -49,7 +49,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSRemovableVolumesUsageDescription</key><string>TNDP x FCXPVN x Multiplysound cần đọc thư viện âm thanh trên ổ ngoài.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>ToneCut cần đọc thư viện âm thanh trên ổ ngoài.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Để lưu file xuất ra.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Để lưu file xuất ra.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Để mở bài nhạc tham chiếu.</string>
@@ -57,5 +57,5 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - -r='designated => identifier "com.tainguyen.scorestudio"' "$APP" || codesign --force --deep --sign - "$APP"
+codesign --force --deep --sign - -r='designated => identifier "com.rommabu.tonecut"' "$APP" || codesign --force --deep --sign - "$APP"
 echo "Built: $APP (v${VER} · Build ${BUILD})"

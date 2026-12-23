@@ -31,7 +31,7 @@ struct UpdateSheetView: View {
                 .frame(width: 46, height: 46)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Cập nhật TNDP x FCXPVN x Multiplysound").font(.title2.bold())
+                    Text("Cập nhật ToneCut").font(.title2.bold())
                     Text("Phiên bản đang chạy: v\(updater.currentVersion) (Build \(updater.currentBuild)) · Cấu hình mây v\(updater.remoteConfig.config_version)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -176,7 +176,7 @@ struct UpdateSheetView: View {
         case .extracting:
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text("Đang giải nén và xác thực gói TNDP x FCXPVN x Multiplysound.app mới…").font(.headline)
+                Text("Đang giải nén và xác thực gói ToneCut.app mới…").font(.headline)
                 Spacer()
             }
             .padding(14)
@@ -340,7 +340,7 @@ struct UpdateSettingsTab: View {
                 GroupBox {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("TNDP x FCXPVN x Multiplysound v\(updater.currentVersion) (Build \(updater.currentBuild))")
+                            Text("ToneCut v\(updater.currentVersion) (Build \(updater.currentBuild))")
                                 .font(.headline)
                             Text("Remote Config hiện tại: v\(updater.remoteConfig.config_version)")
                                 .font(.caption)

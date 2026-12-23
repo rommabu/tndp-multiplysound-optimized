@@ -79,7 +79,7 @@ function drawDemoFrame(w: number, h: number, shot: number, timeSec: number): str
     g.font = `bold ${Math.round(h * 0.095)}px "Segoe UI", sans-serif`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText('TNDP × FCXPVN', w / 2, h * 0.45);
+    g.fillText('TONECUT', w / 2, h * 0.45);
 
     g.fillStyle = '#A7A7B3';
     g.font = `600 ${Math.round(h * 0.046)}px "Segoe UI", sans-serif`;
@@ -393,8 +393,8 @@ export function buildSnapshotDemoState(): {
   });
 
   const analysis: VideoAnalysis = {
-    filePath: 'D:\\Projects\\Trailer_TNDP_FCXPVN_4K.mp4',
-    fileName: 'Trailer_TNDP_FCXPVN_4K.mp4',
+    filePath: 'D:\\Projects\\Trailer_ToneCut_4K.mp4',
+    fileName: 'Trailer_ToneCut_4K.mp4',
     duration: 15.0,
     width: 1920,
     height: 1080,
@@ -408,7 +408,7 @@ export function buildSnapshotDemoState(): {
       { id: 'ev1', time: 3.8, kind: 'cut', strength: 0.86, detail: 'Chuyển cảnh sang cao tốc Neon' },
       { id: 'ev2', time: 6.1, kind: 'motionPeak', strength: 0.78, detail: 'Lia máy tốc độ cao' },
       { id: 'ev3', time: 7.6, kind: 'cut', strength: 0.91, detail: 'Cắt cảnh mạnh vào tâm chấn' },
-      { id: 'ev4', time: 11.8, kind: 'titleCard', strength: 0.96, detail: 'Hiện Logo TNDP x FCXPVN' },
+      { id: 'ev4', time: 11.8, kind: 'titleCard', strength: 0.96, detail: 'Hiện Logo ToneCut' },
       { id: 'ev5', time: 11.9, kind: 'flash', strength: 0.88, detail: 'Chớp sáng điểm chốt Logo' },
     ],
     shots: [
@@ -487,7 +487,7 @@ export function buildSnapshotDemoState(): {
       length: 3.1,
       fadeIn: null,
       fadeOut: 1.0,
-      note: '[Multiply Sound 12 Tone] Sonar Melodic Hit (Am) nổ đúng khung hình Logo TNDP x FCXPVN.',
+      note: '[Multiply Sound 12 Tone] Sonar Melodic Hit (Am) nổ đúng khung hình Logo ToneCut.',
     },
   ];
 

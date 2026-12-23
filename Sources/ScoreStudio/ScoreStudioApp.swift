@@ -8,11 +8,12 @@ struct ScoreStudioApp: App {
     @StateObject private var audio = AudioManager.shared
 
     init() {
+        LegacySettings.importIfNeeded()
         SelfTest.runIfRequested()
     }
 
     var body: some Scene {
-        WindowGroup("TNDP x FCXPVN x Multiplysound") {
+        WindowGroup("ToneCut") {
             ContentView()
                 .environmentObject(store)
                 .environmentObject(audio)
@@ -27,6 +28,24 @@ struct ScoreStudioApp: App {
             SettingsView()
                 .environmentObject(store)
         }
+    }
+}
+
+/// The app used to ship under another bundle identifier. macOS keys preferences by identifier, so
+/// copy the old ones (library folders, favourites, options) over on the first launch.
+enum LegacySettings {
+    private static let oldIdentifier = "com.tainguyen.scorestudio"
+    private static let doneKey = "importedLegacySettings"
+
+    static func importIfNeeded() {
+        let defaults = UserDefaults.standard
+        guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleIdentifier != oldIdentifier,
+              !defaults.bool(forKey: doneKey) else { return }
+        for (key, value) in defaults.persistentDomain(forName: oldIdentifier) ?? [:]
+        where defaults.object(forKey: key) == nil {
+            defaults.set(value, forKey: key)
+        }
+        defaults.set(true, forKey: doneKey)
     }
 }
 
@@ -75,7 +94,7 @@ enum Snapshot {
             store.showInspector = false
             store.selection = .videoSFX
             let args = CommandLine.arguments
-            let vidPath = args.firstIndex(of: "--demo-video").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "/tmp/fcxp_demo.mp4"
+            let vidPath = args.firstIndex(of: "--demo-video").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "/tmp/sfx_demo.mp4"
             let url = URL(fileURLWithPath: vidPath)
             if FileManager.default.fileExists(atPath: url.path) {
                 store.videoSFXMode = .sfxAndAmbience
