@@ -114,7 +114,7 @@ export function buildFCPXML(
               <adjust-volume amount="${vdb.toFixed(2)}dB"/>
 ${clipXML}            </asset-clip>`;
   } else {
-    spineInner = `            <gap name="TNDP x FCXPVN x Multiplysound · ${bpm} BPM" offset="0s" start="0s" duration="${fmtTime(total)}">
+    spineInner = `            <gap name="ToneCut · ${bpm} BPM" offset="0s" start="0s" duration="${fmtTime(total)}">
 ${clipXML}            </gap>`;
   }
 
@@ -125,7 +125,7 @@ ${clipXML}            </gap>`;
     <format id="r1" name="FFVideoFormat${h}p${fpsInt}" frameDuration="1/${fpsInt}s" width="${w}" height="${h}" colorSpace="1-1-1 (Rec. 709)"/>
 ${assetXML}  </resources>
   <library>
-    <event name="TNDP x FCXPVN x Multiplysound">
+    <event name="ToneCut">
       <project name="${esc(projectName)}">
         <sequence format="r1" duration="${fmtTime(total)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k">
           <spine>

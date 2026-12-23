@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build & Package an OTA Auto-Update release for TNDP x FCXPVN x Multiplysound (GitHub Releases or Custom Server)
+# Build & Package an OTA Auto-Update release for ToneCut (GitHub Releases or Custom Server)
 # Usage:
 #   ./scripts/publish_release.sh <version> "<release_notes>" [github_owner/repo] [--upload]
 # Example:
@@ -49,11 +49,11 @@ REL_DIR="$ROOT/dist/release"
 rm -rf "$REL_DIR"
 mkdir -p "$REL_DIR"
 
-ZIP_NAME="TNDP-x-FCXPVN-x-Multiplysound-MacOS-${NEW_VER}.zip"
+ZIP_NAME="ToneCut-MacOS-${NEW_VER}.zip"
 ZIP_PATH="$REL_DIR/$ZIP_NAME"
 
 # Create compact app-only OTA zip preserving macOS signatures & resource forks
-ditto -c -k --sequesterRsrc --keepParent "$ROOT/dist/TNDP x FCXPVN x Multiplysound.app" "$ZIP_PATH"
+ditto -c -k --sequesterRsrc --keepParent "$ROOT/dist/ToneCut.app" "$ZIP_PATH"
 
 SHA256=$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')
 SIZE_BYTES=$(stat -f%z "$ZIP_PATH")
@@ -97,13 +97,7 @@ echo "  - version.json & remote_config.json"
 echo "========================================================"
 
 FINAL_REPO=$(python3 -c 'import json; print(json.load(open("update_config.json")).get("github_repo",""))')
-OTA_GIT="/Users/macbook/.gemini/antigravity/scratch/fcxp-ota-repo"
 if [[ "$GH_REPO" == "--upload" || "$DO_UPLOAD" == "--upload" ]] && [ -n "$FINAL_REPO" ]; then
-  if [ -d "$OTA_GIT/.git" ]; then
-    cp "$REL_DIR/version.json" "$OTA_GIT/version.json"
-    [ -f "$ROOT/remote_config.json" ] && cp "$ROOT/remote_config.json" "$OTA_GIT/remote_config.json"
-    (cd "$OTA_GIT" && git add version.json remote_config.json && (git diff --cached --quiet || git commit -m "Release v${NEW_VER} OTA manifest & remote config") && git push origin main) || true
-  fi
   GH_BIN="$(command -v gh || echo /opt/homebrew/bin/gh)"
   if [ -x "$GH_BIN" ]; then
     echo "→ Đang tải bản phát hành v${NEW_VER} lên GitHub Releases ($FINAL_REPO)…"
@@ -120,7 +114,7 @@ if [[ "$GH_REPO" == "--upload" || "$DO_UPLOAD" == "--upload" ]] && [ -n "$FINAL_
         "$REL_DIR/version.json" \
         "$REL_DIR/remote_config.json" \
         --repo "$FINAL_REPO" \
-        --title "TNDP x FCXPVN x Multiplysound v${NEW_VER}" \
+        --title "ToneCut v${NEW_VER}" \
         --notes "${NOTES}"$'\n\n'"SHA-256: \`${SHA256}\`"
     fi
     echo "✓ Đã phát hành thành công! Mọi người dùng mở app sẽ tự nhận bản cập nhật v${NEW_VER}."

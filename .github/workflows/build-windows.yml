@@ -67,8 +67,8 @@ jobs:
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           $ver = $pkg.version
           $tag = "v$ver"
-          $setupExe = "release/TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-$ver.exe"
-          $portExe = "release/TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-$ver.exe"
+          $setupExe = "release/ToneCut-Windows-Setup-$ver.exe"
+          $portExe = "release/ToneCut-Windows-Portable-$ver.exe"
           if (!(Test-Path $setupExe)) { throw "Missing $setupExe" }
           if (!(Test-Path $portExe)) { throw "Missing $portExe" }
 
@@ -76,11 +76,11 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $setupExe $portExe --clobber
           } else {
-            gh release create $tag $setupExe $portExe --title "TNDP x FCXPVN x Multiplysound $tag" --notes "Phát hành TNDP x FCXPVN x Multiplysound cho macOS & Windows 10/11"
+            gh release create $tag $setupExe $portExe --title "ToneCut $tag" --notes "Phát hành ToneCut cho macOS & Windows 10/11"
           }
 
       - name: Upload Windows .exe workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TNDP-x-FCXPVN-x-Multiplysound-Windows-x64
+          name: ToneCut-Windows-x64
           path: windows-app/release/*.exe

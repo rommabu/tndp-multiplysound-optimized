@@ -114,15 +114,6 @@ body,
 .brand-logo {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
-  background: radial-gradient(circle at 30% 25%, #fae0a8, #d49b3c 65%, #5c3e10 100%);
-  box-shadow: 0 2px 8px rgba(237, 189, 107, 0.28);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #16130d;
-  font-weight: 800;
-  font-size: 13px;
 }
 
 .brand-titles {

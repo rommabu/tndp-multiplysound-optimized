@@ -414,7 +414,7 @@ final class AppUpdater: ObservableObject {
 
         guard let zipAsset = assets.first(where: {
             let n = ($0["name"] as? String)?.lowercased() ?? ""
-            return n.hasSuffix(".zip") && (n.contains("tndp") || n.contains("fcxp") || n.contains("multiply") || n.contains("macos") || n.contains("app") || assets.count == 1)
+            return n.hasSuffix(".zip") && (n.contains("macos") || n.contains("app") || assets.count == 1)
         }) ?? assets.first(where: { (($0["name"] as? String)?.lowercased() ?? "").hasSuffix(".zip") }),
               let zipURL = zipAsset["browser_download_url"] as? String else {
             throw NSError(domain: "Updater", code: 3, userInfo: [NSLocalizedDescriptionKey: "Release v\(cleanVer) chưa đính kèm file .zip cài đặt"])
@@ -454,7 +454,7 @@ final class AppUpdater: ObservableObject {
         panel.allowedContentTypes = [.zip, .archive]
         panel.allowsMultipleSelection = false
         panel.prompt = "Cập nhật ngay"
-        panel.message = "Chọn gói cập nhật TNDP x FCXPVN x Multiplysound (.zip) – dữ liệu, API key và thư viện của bạn được giữ nguyên 100%"
+        panel.message = "Chọn gói cập nhật ToneCut (.zip) – dữ liệu, API key và thư viện của bạn được giữ nguyên 100%"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let localManifest = ReleaseManifest(
             version: "Bản từ file",
@@ -473,12 +473,12 @@ final class AppUpdater: ObservableObject {
     func downloadAndInstall(manifest: ReleaseManifest) async {
         let targetAppURL = Bundle.main.bundleURL
         guard targetAppURL.pathExtension == "app" else {
-            phase = .failed("Đang chạy từ binary dòng lệnh (không phải gói TNDP x FCXPVN x Multiplysound.app) nên không thể tự ghi đè.")
+            phase = .failed("Đang chạy từ binary dòng lệnh (không phải gói ToneCut.app) nên không thể tự ghi đè.")
             return
         }
         let parentDir = targetAppURL.deletingLastPathComponent().path
         guard FileManager.default.isWritableFile(atPath: parentDir) else {
-            phase = .failed("Thư mục chứa ứng dụng (\(parentDir)) đang ở chế độ chỉ đọc (ví dụ ổ DMG). Hãy kéo TNDP x FCXPVN x Multiplysound.app vào thư mục /Applications rồi bấm Cập nhật lại.")
+            phase = .failed("Thư mục chứa ứng dụng (\(parentDir)) đang ở chế độ chỉ đọc (ví dụ ổ DMG). Hãy kéo ToneCut.app vào thư mục /Applications rồi bấm Cập nhật lại.")
             return
         }
 
@@ -647,7 +647,7 @@ final class AppUpdater: ObservableObject {
         let execURL = foundApp.appendingPathComponent("Contents/MacOS/\(execName)")
         guard FileManager.default.isExecutableFile(atPath: execURL.path),
               FileManager.default.fileExists(atPath: plistURL.path) else {
-            throw NSError(domain: "Updater", code: 14, userInfo: [NSLocalizedDescriptionKey: "Gói TNDP x FCXPVN x Multiplysound.app tải về bị thiếu tệp thực thi hợp lệ."])
+            throw NSError(domain: "Updater", code: 14, userInfo: [NSLocalizedDescriptionKey: "Gói ToneCut.app tải về bị thiếu tệp thực thi hợp lệ."])
         }
 
 

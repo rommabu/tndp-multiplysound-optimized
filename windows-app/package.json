@@ -1,9 +1,9 @@
 {
-  "name": "tndp-x-fcxpvn-x-multiplysound",
-  "productName": "TNDP x FCXPVN x Multiplysound",
+  "name": "tonecut",
+  "productName": "ToneCut",
   "version": "1.2.0",
-  "description": "TNDP x FCXPVN x Multiplysound — Film Score & AI Video SFX Studio for Windows",
-  "author": "ntvmedia35",
+  "description": "ToneCut — Film Score & AI Video SFX Studio for Windows",
+  "author": "rommabu",
   "license": "MIT",
   "main": "dist/main.js",
   "scripts": {
@@ -30,8 +30,8 @@
     "typescript": "^5.7.2"
   },
   "build": {
-    "appId": "com.tndp.fcxpvn.multiplysound",
-    "productName": "TNDP x FCXPVN x Multiplysound",
+    "appId": "com.rommabu.tonecut",
+    "productName": "ToneCut",
     "directories": {
       "output": "release"
     },
@@ -66,11 +66,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "TNDP x FCXPVN x Multiplysound",
-      "artifactName": "TNDP-x-FCXPVN-x-Multiplysound-Windows-Setup-${version}.exe"
+      "shortcutName": "ToneCut",
+      "artifactName": "ToneCut-Windows-Setup-${version}.exe"
     },
     "portable": {
-      "artifactName": "TNDP-x-FCXPVN-x-Multiplysound-Windows-Portable-${version}.exe"
+      "artifactName": "ToneCut-Windows-Portable-${version}.exe"
     }
   }
 }

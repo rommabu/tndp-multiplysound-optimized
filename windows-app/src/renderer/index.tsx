@@ -63,7 +63,7 @@ interface BootData {
 
 declare global {
   interface Window {
-    fcxpAPI: {
+    appAPI: {
       platform: string;
       getInitialBootData: () => Promise<BootData>;
       saveSettings: (patch: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -320,7 +320,7 @@ const App: React.FC = () => {
   }, []);
 
   const persist = useCallback((patch: Record<string, unknown>) => {
-    window.fcxpAPI?.saveSettings(patch).catch(() => {});
+    window.appAPI?.saveSettings(patch).catch(() => {});
   }, []);
 
   // Audio Engine reactive listener & playhead animation
@@ -393,7 +393,7 @@ const App: React.FC = () => {
     }
 
     (async () => {
-      const data = await window.fcxpAPI.getInitialBootData();
+      const data = await window.appAPI.getInitialBootData();
       setBoot(data);
       setRemoteConfig(data.remoteConfig || { config_version: 1 });
       setKeyState(data.keys);
@@ -422,7 +422,7 @@ const App: React.FC = () => {
       if (Array.isArray(s.stack)) setStack(s.stack as StackLane[]);
 
       setIsScanning(true);
-      const scan = await window.fcxpAPI.scanLibraries(rp, prs);
+      const scan = await window.appAPI.scanLibraries(rp, prs);
       setMainExists(scan.mainExists);
       setItems(scan.items);
       if (scan.items.length > 0) {
@@ -434,13 +434,13 @@ const App: React.FC = () => {
       setIsScanning(false);
 
       // Background silent remote_config + OTA check
-      window.fcxpAPI
+      window.appAPI
         .syncRemoteConfig()
         .then((rc) => {
           if (rc) setRemoteConfig(rc);
         })
         .catch(() => {});
-      window.fcxpAPI
+      window.appAPI
         .checkForUpdates()
         .then((res) => {
           if (res.hasUpdate && res.release) setAvailableUpdate(res.release);
@@ -448,7 +448,7 @@ const App: React.FC = () => {
         .catch(() => {});
     })();
 
-    const unsub = window.fcxpAPI?.onUpdateProgress((prog) => setUpdateProgress(prog));
+    const unsub = window.appAPI?.onUpdateProgress((prog) => setUpdateProgress(prog));
     return () => {
       unsub?.();
     };
@@ -457,7 +457,7 @@ const App: React.FC = () => {
   const rescanAll = useCallback(
     async (nextRoot: string, nextPersonal: string[]) => {
       setIsScanning(true);
-      const scan = await window.fcxpAPI.scanLibraries(nextRoot, nextPersonal);
+      const scan = await window.appAPI.scanLibraries(nextRoot, nextPersonal);
       setMainExists(scan.mainExists);
       setItems(scan.items);
       if (scan.items.length > 0 && !selectedID) setSelectedID(scan.items[0].id);
@@ -705,7 +705,7 @@ const App: React.FC = () => {
   // Run AI Video SFX Analysis & Placement
   const handleRunVideoAISFX = async () => {
     if (!videoAnalysis) {
-      const picked = await window.fcxpAPI.chooseVideoFile();
+      const picked = await window.appAPI.chooseVideoFile();
       if (picked) await handleLoadVideoPath(picked);
       return;
     }
@@ -722,7 +722,7 @@ const App: React.FC = () => {
       let arr: Arrangement;
       const prov = activeEngineStatus.provider;
       if (prov !== 'offline' && !activeEngineStatus.needsKey) {
-        const apiKey = await window.fcxpAPI.getSecret(prov);
+        const apiKey = await window.appAPI.getSecret(prov);
         try {
           arr = await composeCloudVideoSFX({
             provider: prov,
@@ -773,7 +773,7 @@ const App: React.FC = () => {
       let arr: Arrangement;
       const prov = activeEngineStatus.provider;
       if (prov !== 'offline' && !activeEngineStatus.needsKey) {
-        const apiKey = await window.fcxpAPI.getSecret(prov);
+        const apiKey = await window.appAPI.getSecret(prov);
         try {
           arr = await composeCloudMusic({
             provider: prov,
@@ -810,7 +810,7 @@ const App: React.FC = () => {
   };
 
   // Export Handlers (24-bit WAV, FCPXML 1.9, Video MP4 + SFX)
-  const handleExportWAV = async (lanesToExport = stack, defaultStem = 'TNDP_FCXPVN_Mix') => {
+  const handleExportWAV = async (lanesToExport = stack, defaultStem = 'ToneCut_Mix') => {
     const specs = buildMixSpecs(lanesToExport);
     if (specs.length === 0) {
       showToast('Stack đang trống — chưa có lớp âm thanh để xuất WAV.');
@@ -818,7 +818,7 @@ const App: React.FC = () => {
     }
     showToast('Đang render WAV 24-bit / 48 kHz + Peak Limiter…');
     const wavBytes = await audioEngine.renderMixToWavBytes(specs, 48000);
-    const saved = await window.fcxpAPI.saveWavFile(`${defaultStem}_${keyShortName(projectKey)}.wav`, wavBytes);
+    const saved = await window.appAPI.saveWavFile(`${defaultStem}_${keyShortName(projectKey)}.wav`, wavBytes);
     if (saved) showToast('✓ Đã xuất file WAV 24-bit thành công!');
   };
 
@@ -846,7 +846,7 @@ const App: React.FC = () => {
       return;
     }
     const xml = buildFCPXML(
-      videoAnalysis && includeVideo ? `SFX_${videoAnalysis.fileName}` : `TNDP_FCXPVN_${keyShortName(projectKey)}`,
+      videoAnalysis && includeVideo ? `SFX_${videoAnalysis.fileName}` : `ToneCut_${keyShortName(projectKey)}`,
       clips,
       stackBPM,
       includeVideo && videoAnalysis
@@ -861,7 +861,7 @@ const App: React.FC = () => {
           }
         : undefined
     );
-    const saved = await window.fcxpAPI.saveFcpxmlFile('TNDP_x_FCXPVN_Timeline.fcpxml', xml);
+    const saved = await window.appAPI.saveFcpxmlFile('ToneCut_Timeline.fcpxml', xml);
     if (saved) showToast('✓ Đã xuất Timeline FCPXML 1.9 (mở trực tiếp trong Resolve / Premiere / FCP)!');
   };
 
@@ -872,7 +872,7 @@ const App: React.FC = () => {
     const wavBytes = specs.length > 0 ? await audioEngine.renderMixToWavBytes(specs, 48000) : null;
     const stem = videoAnalysis.fileName.replace(/\.[^.]+$/, '');
     try {
-      const out = await window.fcxpAPI.exportVideoWithSFX({
+      const out = await window.appAPI.exportVideoWithSFX({
         videoPath: videoAnalysis.filePath,
         defaultName: `${stem}_AI_SFX.mp4`,
         wavBytes,
@@ -886,7 +886,7 @@ const App: React.FC = () => {
   };
 
   const saveApiKeyQuick = async (provider: 'openai' | 'deepseek' | 'gemini', raw: string) => {
-    const res = await window.fcxpAPI.setSecret(provider, raw);
+    const res = await window.appAPI.setSecret(provider, raw);
     setKeyState((prev) => ({
       ...prev,
       ...(provider === 'openai' ? { hasOpenAI: res.hasKey, maskedOpenAI: res.masked } : {}),
@@ -1172,7 +1172,7 @@ const App: React.FC = () => {
             }}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
-              const sid = e.dataTransfer.getData('application/x-fcxp-sound');
+              const sid = e.dataTransfer.getData('application/x-sfx-sound');
               if (sid) {
                 const it = itemsById.get(sid);
                 if (it) {
@@ -1350,9 +1350,9 @@ const App: React.FC = () => {
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand-badge">
-            <div className="brand-logo">♪</div>
+            <img className="brand-logo" src="../build/icon.png" alt="" />
             <div className="brand-titles">
-              <div className="brand-name">TNDP x FCXPVN x Multiplysound</div>
+              <div className="brand-name">ToneCut</div>
               <div className="brand-sub">
                 {isScanning
                   ? 'Đang quét thư viện…'
@@ -1401,13 +1401,13 @@ const App: React.FC = () => {
           </button>
 
           <div className="win-controls">
-            <button className="win-btn" title="Thu nhỏ" onClick={() => window.fcxpAPI.windowControl('minimize')}>
+            <button className="win-btn" title="Thu nhỏ" onClick={() => window.appAPI.windowControl('minimize')}>
               —
             </button>
-            <button className="win-btn" title="Phóng to / Khôi phục" onClick={() => window.fcxpAPI.windowControl('maximize')}>
+            <button className="win-btn" title="Phóng to / Khôi phục" onClick={() => window.appAPI.windowControl('maximize')}>
               ▢
             </button>
-            <button className="win-btn close" title="Đóng ứng dụng" onClick={() => window.fcxpAPI.windowControl('close')}>
+            <button className="win-btn close" title="Đóng ứng dụng" onClick={() => window.appAPI.windowControl('close')}>
               ✕
             </button>
           </div>
@@ -1595,7 +1595,7 @@ const App: React.FC = () => {
               <button
                 className="add-folder-btn"
                 onClick={async () => {
-                  const dirs = await window.fcxpAPI.choosePersonalFolders();
+                  const dirs = await window.appAPI.choosePersonalFolders();
                   if (dirs.length > 0) {
                     const next = Array.from(new Set([...personalRoots, ...dirs]));
                     setPersonalRoots(next);
@@ -1652,7 +1652,7 @@ const App: React.FC = () => {
             <button
               className="nav-item"
               onClick={async () => {
-                const fp = await window.fcxpAPI.chooseReferenceFile();
+                const fp = await window.appAPI.chooseReferenceFile();
                 if (fp) {
                   showToast('Đang phân tích tông (Key) & nhịp (BPM) bài hát…');
                   const ana = await audioEngine.loadAndAnalyzeReference(fp);
@@ -1717,7 +1717,7 @@ const App: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <div>
                     <h2 style={{ fontSize: 20, fontWeight: 800, color: 'var(--gold)' }}>
-                      Thiết lập thư viện TNDP x FCXPVN x Multiplysound
+                      Thiết lập thư viện ToneCut
                     </h2>
                     <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
                       Tải bộ thư viện 12 tông chuẩn hoặc kết nối bất kỳ thư mục nhạc nền & SFX nào trên máy tính của bạn.
@@ -1743,7 +1743,7 @@ const App: React.FC = () => {
                     <button
                       className="btn btn-gold"
                       onClick={() =>
-                        window.fcxpAPI.openExternal(
+                        window.appAPI.openExternal(
                           boot?.dropboxLibraryUrl ||
                             'https://multiplysound.com/'
                         )
@@ -1754,7 +1754,7 @@ const App: React.FC = () => {
                     <button
                       className="btn"
                       onClick={() => {
-                        window.fcxpAPI.writeClipboard(
+                        window.appAPI.writeClipboard(
                           boot?.dropboxLibraryUrl ||
                             'https://multiplysound.com/'
                         );
@@ -1776,7 +1776,7 @@ const App: React.FC = () => {
                   <button
                     className="btn"
                     onClick={async () => {
-                      const res = await window.fcxpAPI.chooseArchivesAndExtract();
+                      const res = await window.appAPI.chooseArchivesAndExtract();
                       if (res) {
                         setExtractLogs(res.logs);
                         setRootPath(res.dest);
@@ -1801,7 +1801,7 @@ const App: React.FC = () => {
                   <button
                     className="btn"
                     onClick={async () => {
-                      const dir = await window.fcxpAPI.chooseLibraryFolder();
+                      const dir = await window.appAPI.chooseLibraryFolder();
                       if (dir) {
                         setRootPath(dir);
                         persist({ rootPath: dir });
@@ -1825,7 +1825,7 @@ const App: React.FC = () => {
                   <button
                     className="btn"
                     onClick={async () => {
-                      const dirs = await window.fcxpAPI.choosePersonalFolders();
+                      const dirs = await window.appAPI.choosePersonalFolders();
                       if (dirs.length > 0) {
                         const next = Array.from(new Set([...personalRoots, ...dirs]));
                         setPersonalRoots(next);
@@ -1910,7 +1910,7 @@ const App: React.FC = () => {
                       <div
                         className="video-dropzone"
                         onClick={async () => {
-                          const fp = await window.fcxpAPI.chooseVideoFile();
+                          const fp = await window.appAPI.chooseVideoFile();
                           if (fp) handleLoadVideoPath(fp);
                         }}
                       >
@@ -1988,7 +1988,7 @@ const App: React.FC = () => {
                         className="btn"
                         style={{ padding: '4px 9px', fontSize: 11.5 }}
                         onClick={async () => {
-                          const fp = await window.fcxpAPI.chooseVideoFile();
+                          const fp = await window.appAPI.chooseVideoFile();
                           if (fp) handleLoadVideoPath(fp);
                         }}
                       >
@@ -2327,7 +2327,7 @@ const App: React.FC = () => {
                       <button
                         className="btn btn-gold"
                         onClick={async () => {
-                          const txt = inlineKeyInput.trim() || (await window.fcxpAPI.readClipboard());
+                          const txt = inlineKeyInput.trim() || (await window.appAPI.readClipboard());
                           if (txt && activeEngineStatus.needsKey) {
                             await saveApiKeyQuick(activeEngineStatus.needsKey, txt);
                           }
@@ -2671,9 +2671,9 @@ const App: React.FC = () => {
                       className={`sound-row ${selectedItem?.id === it.id ? 'selected' : ''}`}
                       draggable
                       onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-fcxp-sound', it.id);
+                        e.dataTransfer.setData('application/x-sfx-sound', it.id);
                         if (res.path) {
-                          window.fcxpAPI.startNativeDrag(res.path);
+                          window.appAPI.startNativeDrag(res.path);
                         }
                       }}
                       onClick={() => handleSelectAndPreview(it, true)}
@@ -2832,7 +2832,7 @@ const App: React.FC = () => {
                     <button
                       className="btn"
                       onClick={async () => {
-                        const fp = await window.fcxpAPI.chooseReferenceFile();
+                        const fp = await window.appAPI.chooseReferenceFile();
                         if (fp) {
                           const ana = await audioEngine.loadAndAnalyzeReference(fp);
                           setRefAnalysis(ana);
@@ -3004,8 +3004,8 @@ const App: React.FC = () => {
                 className="drag-nle-card"
                 draggable
                 onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-fcxp-sound', selectedItem.id);
-                  if (res.path) window.fcxpAPI.startNativeDrag(res.path);
+                  e.dataTransfer.setData('application/x-sfx-sound', selectedItem.id);
+                  if (res.path) window.appAPI.startNativeDrag(res.path);
                 }}
               >
                 <span style={{ fontSize: 22 }}>🖐️</span>
@@ -3024,7 +3024,7 @@ const App: React.FC = () => {
                 </button>
                 <button
                   className="btn"
-                  onClick={() => res.path && window.fcxpAPI.revealInExplorer(res.path)}
+                  onClick={() => res.path && window.appAPI.revealInExplorer(res.path)}
                 >
                   📂 Mở trong Explorer
                 </button>
@@ -3032,7 +3032,7 @@ const App: React.FC = () => {
                   className="btn"
                   onClick={async () => {
                     if (res.path) {
-                      const out = await window.fcxpAPI.exportSingleSound(res.path);
+                      const out = await window.appAPI.exportSingleSound(res.path);
                       if (out) showToast('✓ Đã sao chép file âm thanh!');
                     }
                   }}
@@ -3043,7 +3043,7 @@ const App: React.FC = () => {
                   className="btn"
                   onClick={() => {
                     if (res.path) {
-                      window.fcxpAPI.writeClipboard(res.path);
+                      window.appAPI.writeClipboard(res.path);
                       showToast('Đã copy đường dẫn file!');
                     }
                   }}
@@ -3056,7 +3056,7 @@ const App: React.FC = () => {
                     style={{ gridColumn: '1 / -1' }}
                     onClick={async () => {
                       const paths = roots.map((r) => selectedItem.variants[r]).filter(Boolean);
-                      const out = await window.fcxpAPI.exportAllKeys(selectedItem.name, paths);
+                      const out = await window.appAPI.exportAllKeys(selectedItem.name, paths);
                       if (out) showToast(`✓ Đã xuất đủ ${paths.length} tông!`);
                     }}
                   >
@@ -3124,7 +3124,7 @@ const App: React.FC = () => {
                 <button
                   className="btn btn-emerald"
                   onClick={async () => {
-                    const clip = await window.fcxpAPI.readClipboard();
+                    const clip = await window.appAPI.readClipboard();
                     if (clip) await saveApiKeyQuick('openai', clip);
                   }}
                 >
@@ -3184,7 +3184,7 @@ const App: React.FC = () => {
                 <button
                   className="btn btn-cyan"
                   onClick={async () => {
-                    const clip = await window.fcxpAPI.readClipboard();
+                    const clip = await window.appAPI.readClipboard();
                     if (clip) await saveApiKeyQuick('deepseek', clip);
                   }}
                 >
@@ -3222,7 +3222,7 @@ const App: React.FC = () => {
                 <button
                   className="btn"
                   onClick={async () => {
-                    const clip = await window.fcxpAPI.readClipboard();
+                    const clip = await window.appAPI.readClipboard();
                     if (clip) await saveApiKeyQuick('gemini', clip);
                   }}
                 >
@@ -3251,7 +3251,7 @@ const App: React.FC = () => {
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h3 style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--gold)' }}>
-                🔄 Cập nhật trực tiếp TNDP x FCXPVN x Multiplysound (OTA)
+                🔄 Cập nhật trực tiếp ToneCut (OTA)
               </h3>
               <button className="icon-btn" onClick={() => setShowUpdateModal(false)}>
                 ✕
@@ -3271,7 +3271,7 @@ const App: React.FC = () => {
                   onClick={async () => {
                     try {
                       showToast('Đang kiểm tra bản cập nhật trên GitHub…');
-                      const res = await window.fcxpAPI.checkForUpdates();
+                      const res = await window.appAPI.checkForUpdates();
                       if (res.hasUpdate && res.release) {
                         setAvailableUpdate(res.release);
                         showToast(`Đã tìm thấy bản mới v${res.release.version}!`);
@@ -3312,7 +3312,7 @@ const App: React.FC = () => {
                       style={{ marginTop: 8 }}
                       onClick={async () => {
                         try {
-                          await window.fcxpAPI.installUpdate(
+                          await window.appAPI.installUpdate(
                             availableUpdate.download_url,
                             availableUpdate.asset_name,
                             availableUpdate.sha256
@@ -3342,7 +3342,7 @@ const App: React.FC = () => {
                   className="btn"
                   onClick={async () => {
                     try {
-                      const rc = await window.fcxpAPI.syncRemoteConfig();
+                      const rc = await window.appAPI.syncRemoteConfig();
                       setRemoteConfig(rc);
                       showToast(`✓ Đã đồng bộ cấu hình AI đám mây (v${rc.config_version})!`);
                     } catch (err) {

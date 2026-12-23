@@ -11,8 +11,8 @@ export interface MixLaneSpec {
 }
 
 function filePathToMediaUrl(fp: string): string {
-  // Custom fcxp:// protocol registered in Electron main process for safe local audio/video streaming on Windows & macOS
-  return `fcxp://local?path=${encodeURIComponent(fp)}`;
+  // Custom sfxmedia:// protocol registered in Electron main process for safe local audio/video streaming on Windows & macOS
+  return `sfxmedia://local?path=${encodeURIComponent(fp)}`;
 }
 
 export { filePathToMediaUrl };
@@ -65,7 +65,7 @@ class BrowserAudioEngine {
     if (this.bufferCache.has(filePath)) {
       return this.bufferCache.get(filePath)!;
     }
-    const bytes = await window.fcxpAPI.readFileBuffer(filePath);
+    const bytes = await window.appAPI.readFileBuffer(filePath);
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     const ctx = this.getContext();
     const audioBuf = await ctx.decodeAudioData(ab.slice(0));
